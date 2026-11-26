@@ -34,7 +34,11 @@ class FakeProvider:
 @pytest.fixture
 def settings() -> Settings:
     return Settings.from_env(
-        {"JWT_SECRET": JWT_SECRET, "CLIENTS": "rag-platform:s3cret,loadtest:other", "MAX_TOKENS_LIMIT": "512"}
+        {
+            "JWT_SECRET": JWT_SECRET,
+            "CLIENTS": "rag-platform:s3cret,loadtest:other,quota-demo:tiny",
+            "MAX_TOKENS_LIMIT": "512",
+        }
     )
 
 
@@ -47,13 +51,15 @@ def make_client(settings):
     """
     clients = []
 
-    def _make(self_hosted: FakeProvider, anthropic: FakeProvider, *, fallback_enabled: bool = True):
+    def _make(self_hosted: FakeProvider, anthropic: FakeProvider, *, fallback_enabled: bool = True,
+              policy=None, quotas=None, router_kw=None):
         router = Router(
             {"self_hosted": self_hosted, "anthropic": anthropic},
             "self_hosted",
             fallback_enabled=fallback_enabled,
+            **(router_kw or {}),
         )
-        client = TestClient(create_app(settings=settings, router=router))
+        client = TestClient(create_app(settings=settings, router=router, policy=policy, quotas=quotas))
         client.__enter__()
         clients.append(client)
         return client

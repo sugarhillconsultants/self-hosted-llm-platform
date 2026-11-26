@@ -15,9 +15,11 @@ from . import metrics
 from .auth import current_client, issue_token, verify_client
 from .config import Settings
 from .demand import DemandTracker
+from .policy import Policy, PolicyDenied, estimate_tokens, load_policy
 from .providers.anthropic import AnthropicProvider
 from .providers.base import Message, Usage
 from .providers.openai_compat import OpenAICompatProvider
+from .quota import MemoryStore, QuotaExceeded, QuotaManager, QuotaTooSmall, RedisStore
 from .router import AllBackendsFailed, BackendChoice, Router
 
 log = logging.getLogger("gateway")
@@ -42,6 +44,9 @@ class ChatRequest(BaseModel):
     max_tokens: int = Field(256, ge=1)
     temperature: float = Field(0.2, ge=0.0, le=2.0)
     backend: BackendChoice = "auto"
+    # Routing hints, e.g. ["classification:TS", "task:summarize"]. Policy maps
+    # them to backends (policy.py); unknown tags are ignored.
+    tags: list[str] = Field(default_factory=list, max_length=8)
 
 
 class ChatResponse(BaseModel):
@@ -54,6 +59,8 @@ class ChatResponse(BaseModel):
     total_latency_ms: int | None = None
     fallback_reason: str | None = None
     finish_reason: str | None = None
+    route: str | None = None
+    cost_usd: float | None = None
 
 
 def build_router(settings: Settings) -> Router:
@@ -83,7 +90,12 @@ def build_router(settings: Settings) -> Router:
     )
 
 
-def create_app(settings: Settings | None = None, router: Router | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    router: Router | None = None,
+    policy: Policy | None = None,
+    quotas: QuotaManager | None = None,
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # Uvicorn configures only its own loggers; without this, the gateway's
@@ -96,9 +108,13 @@ def create_app(settings: Settings | None = None, router: Router | None = None) -
             log.propagate = False
         app.state.settings = settings or Settings.from_env()
         app.state.router = router or build_router(app.state.settings)
+        app.state.policy = policy or load_policy(app.state.settings.policy_file)
+        url = app.state.settings.quota_redis_url
+        app.state.quotas = quotas or QuotaManager(RedisStore(url) if url else MemoryStore())
         metrics.bind_demand(app.state.router.demand)
         yield
         await app.state.router.aclose()
+        await app.state.quotas.aclose()
 
     app = FastAPI(title="Self-Hosted LLM Gateway", version="0.1.0", lifespan=lifespan)
 
@@ -136,15 +152,54 @@ def create_app(settings: Settings | None = None, router: Router | None = None) -
             raise HTTPException(422, f"max_tokens exceeds limit of {settings.max_tokens_limit}")
 
         request_id = uuid.uuid4().hex
+        policy: Policy = request.app.state.policy
+        router: Router = request.app.state.router
+        est_input = estimate_tokens(body.messages)
         try:
-            routed = await request.app.state.router.complete(
+            route = policy.resolve(
+                client,
+                tags=body.tags,
+                choice=body.backend,
+                input_tokens=est_input,
+                max_tokens=body.max_tokens,
+                fallback_enabled=router.fallback_enabled,
+                primary=router.primary,
+                default_cold_start=router.cold_start_policy,
+            )
+        except PolicyDenied as exc:
+            metrics.POLICY_DENIALS.labels(client, str(exc.status)).inc()
+            log.info("request %s client=%s denied by policy: %s", request_id, client, exc)
+            return JSONResponse(status_code=exc.status, content={"id": request_id, "detail": str(exc)})
+        # "pin:classification:TS" -> "pin", "tag:task:x" -> "tag": tags are caller-supplied, never labels.
+        metrics.ROUTE_DECISIONS.labels(route.decided_by.split(":")[0]).inc()
+
+        quotas: QuotaManager = request.app.state.quotas
+        try:
+            reservation = await quotas.reserve(client, policy.client(client).quota, est_input + body.max_tokens)
+        except QuotaExceeded as exc:
+            log.info("request %s client=%s quota exceeded (%s)", request_id, client, exc.window)
+            return JSONResponse(
+                status_code=429,
+                headers={"Retry-After": str(exc.retry_after_s)},
+                content={"id": request_id, "detail": str(exc), "window": exc.window,
+                         "limit": exc.limit, "retry_after_s": exc.retry_after_s},
+            )
+        except QuotaTooSmall as exc:
+            # 429 would invite a retry that can never succeed.
+            return JSONResponse(status_code=422, content={"id": request_id, "detail": str(exc)})
+
+        try:
+            routed = await router.complete(
                 body.messages,
                 max_tokens=body.max_tokens,
                 temperature=body.temperature,
                 client=client,
                 choice=body.backend,
+                order=route.order,
+                cold_start=route.cold_start,
             )
         except AllBackendsFailed as exc:
+            await quotas.settle(reservation, 0)
             log.warning("request %s failed: %s", request_id, exc)
             return JSONResponse(
                 status_code=exc.status,
@@ -155,15 +210,23 @@ def create_app(settings: Settings | None = None, router: Router | None = None) -
                 },
             )
 
+        c = routed.completion
+        await quotas.settle(reservation, c.usage.input_tokens + c.usage.output_tokens)
+        cost = policy.price(routed.served_by).cost(c.usage.input_tokens, c.usage.output_tokens)
+        metrics.COST_USD.labels(routed.served_by, client).inc(cost)
+
         response.headers["x-served-by"] = routed.served_by
         response.headers["x-request-id"] = request_id
+        response.headers["x-route"] = route.decided_by
         if routed.fallback_reason:
             response.headers["x-fallback-reason"] = routed.fallback_reason
+        for window, left in reservation.remaining.items():
+            response.headers[f"x-quota-remaining-{window}"] = str(max(0, left))
         log.info(
-            "request %s client=%s served_by=%s latency_ms=%d fallback=%s",
-            request_id, client, routed.served_by, routed.latency_s * 1000, routed.fallback_reason,
+            "request %s client=%s route=%s served_by=%s latency_ms=%d fallback=%s tokens=%d/%d cost_usd=%.6f",
+            request_id, client, route.decided_by, routed.served_by, routed.latency_s * 1000,
+            routed.fallback_reason, c.usage.input_tokens, c.usage.output_tokens, cost,
         )
-        c = routed.completion
         return ChatResponse(
             id=request_id,
             content=c.content,
@@ -174,6 +237,8 @@ def create_app(settings: Settings | None = None, router: Router | None = None) -
             total_latency_ms=int(routed.total_s * 1000) if routed.total_s is not None else None,
             fallback_reason=routed.fallback_reason,
             finish_reason=c.finish_reason,
+            route=route.decided_by,
+            cost_usd=round(cost, 8),
         )
 
     return app

@@ -79,27 +79,28 @@ Design decisions are recorded as ADRs in [`docs/decisions/`](docs/decisions/).
 | `infra/terraform/modules/github-oidc` | OIDC provider + two roles, each trusted by exactly one kind of workflow run |
 | `infra/terraform/modules/ecr` | Image repository with immutable tags and a lifecycle policy |
 | `infra/terraform/modules/cluster-admins` | Who gets EKS cluster-admin besides the applier; pure logic with `terraform test` cases |
-| `infra/terraform/modules/iam-irsa` | Phase 4: pod-level IAM (gateway reads secrets; nothing else gets AWS access) |
+| `infra/terraform/modules/iam-irsa` | Not used yet: pod-level IAM (gateway reads secrets; nothing else gets AWS access) |
 | `k8s/vllm/` | vLLM v0.34.0 serving Qwen2.5-7B-Instruct (weights pinned to a commit) on the GPU node; 25-minute startup probe for cold starts |
 | `k8s/karpenter/` | The `gpu` NodePool (g6 / NVIDIA L4, Spot first, max 1 GPU, removed when empty) and its EC2NodeClass |
 | `k8s/platform/` | Helm values for Karpenter and the NVIDIA device plugin |
 | `k8s/keda/` | KEDA ScaledObject: vLLM 0–2 replicas on gateway-reported demand (4 concurrent per replica), 10-minute cooldown |
-| `k8s/overlays/eks/` | The gateway on EKS: points at vLLM, system nodes only, cold-start policy setting |
+| `k8s/overlays/eks/` | The gateway on EKS: 2 replicas on system nodes, Valkey, a PodDisruptionBudget, cold-start policy setting |
 | `k8s/overlays/vllm-autoscaled/` | vLLM starting at 0 replicas plus its ScaledObject |
-| `k8s/gateway/` | Gateway Deployment and Service (Ingress and HPA come in Phase 4) |
+| `k8s/gateway/` | Gateway Deployment and Service, and `policy.json`: routing, quotas and prices per client and tag, generated into a ConfigMap |
+| `k8s/redis/` | Valkey for quota counters shared by the gateway replicas; only the gateway may connect |
 | `k8s/local-model/` | Phase 0 stand-in for vLLM: llama.cpp server on CPU, same OpenAI-compatible API |
 | `k8s/overlays/local/` | kind overlay: base + gateway + local model + NodePort on localhost:8000 |
 | `k8s/observability/` | Prometheus scrape config, Grafana dashboards (JSON), OTel collector |
-| `gateway/app/` | FastAPI gateway: client-credentials JWT auth, routing, fallback, cold-start policy, self-hosted demand for KEDA (`/scaling`), Prometheus metrics (quotas, cost metering and OTel in Phases 4 and 6) |
+| `gateway/app/` | FastAPI gateway: client-credentials JWT auth, policy routing (classified text pinned to self-hosted), fallback, cold-start policy per client or tag, token quotas (429 + `Retry-After`), cost per request, self-hosted demand for KEDA (`/scaling`), Prometheus metrics (OTel in Phase 6) |
 | `gateway/app/providers/` | One adapter per backend behind a common interface: `openai_compat.py` (vLLM or llama.cpp) and `anthropic.py` |
-| `gateway/tests/` | Router, API, provider, demand and cold-start-policy tests with mocked backends (58 tests) |
+| `gateway/tests/` | Router, API, provider, demand, cold-start, policy and quota tests with mocked backends; the Redis store also against a real `redis-server` (117 tests) |
 | `evals/golden/` | Versioned golden eval sets (JSONL), one per capability |
 | `evals/scorers/` | Exact-match, groundedness, refusal-correctness, and LLM-as-judge scorers |
 | `evals/baselines/` | Last accepted scores per model/prompt version — what the CI gate compares against |
 | `prompts/` | Versioned prompt templates; a change here triggers the eval gate |
-| `loadtest/` | `load.py` (staged closed-loop load, one CSV row per request), `watch.sh` (10-second recorder of demand, replicas, GPU nodes, CPU), `report.py` (scaling timeline, per-minute user view, CPU vs demand, scale-down stages) |
+| `loadtest/` | `load.py` (staged closed-loop load, one CSV row per request), `watch.sh` (10-second recorder of demand, replicas, GPU nodes, CPU), `report.py` (scaling timeline, per-minute user view, CPU vs demand, scale-down stages), `policy_demo.py` and `fault_report.py` (Phase 4) |
 | `local/` | `kind-up.sh`, `kind-down.sh`, `smoke-test.sh`: the Phase 0 request path on a laptop, no GPU, no AWS bill |
-| `scripts/` | `up.sh` / `down.sh` (whole environment), `destroy-demo.sh` (staged destroy: cluster, leaked CNI interfaces, network), `k8s-platform.sh up/down` (Karpenter, device plugin, NodePool; removes GPU nodes before destroy), `vllm-smoke.sh` (Phase 2 gate), `deploy-gateway.sh` (gateway on EKS, `--policy fallback|wait`), `phase3-run.sh` (Phase 3 gate), `pin-model.sh`, `whats-running.sh` |
+| `scripts/` | `up.sh` / `down.sh` (whole environment), `destroy-demo.sh` (staged destroy: cluster, leaked CNI interfaces, network), `k8s-platform.sh up/down` (Karpenter, device plugin, NodePool; removes GPU nodes before destroy), `vllm-smoke.sh` (Phase 2 gate), `deploy-gateway.sh` (gateway on EKS, `--policy fallback|wait`), `phase3-run.sh` (Phase 3 gate), `phase4-policy.sh` / `phase4-fault.sh` / `phase4-capacity.sh` (Phase 4 gate), `pin-model.sh`, `whats-running.sh` |
 | `.github/workflows/` | `test.yml` (gateway tests + image build); `terraform.yml` (plan on PR, manual apply/destroy); `eval-gate.yml`, `deploy.yml` in later phases |
 | `docs/` | Build plan, architecture, ADRs, incidents, evidence (screenshots, raw outputs) |
 
@@ -258,6 +259,15 @@ make running       # double-check
 
 <!-- Fill from real limitations found during the build, the same way
      incident #11 in log-anomaly-platform became a "next" item. -->
+- **Serve a LoRA adapter for the self-hosted model.** The portfolio's
+  fine-tuning pipeline trains a DistilBERT classifier, and vLLM can only
+  serve adapters trained on the model it serves. A QLoRA run on
+  Qwen2.5-7B (one L4 is enough) would make the gateway's second "model"
+  real.
+- **Deny by default for clients that handle classified data.** Today a TS
+  chunk the client forgets to tag is routed like unclassified text (ADR
+  0013); a client-level pin with an explicit opt-out per request would make
+  the safe path the default.
 - **Set the KEDA target from measured capacity, not a guess.** Phase 3's
   target of 4 concurrent requests per replica launched a second GPU that
   wasn't needed: one L4 served 8 clients with the same median latency.

@@ -3,3 +3,10 @@ kind: Kustomization
 resources:
   - deployment.yaml
   - service.yaml
+# Routing, quota and price policy (ADRs 0006, 0013, 0014). The generated name carries
+# a content hash, so editing policy.json rolls the gateway pods.
+configMapGenerator:
+  - name: gateway-policy
+    namespace: llm
+    files:
+      - policy.json

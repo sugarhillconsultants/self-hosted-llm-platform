@@ -114,21 +114,42 @@ scale-down takes, stage by stage (Phase 2 measured 9 m 21 s, unexplained).
 
 **Goal:** the part platform teams actually own.
 
-- Routing policy: by client, by task tag, or by request size; fallback on
-  timeout / 5xx / cold start.
-- Per-client token quotas (Redis or in-cluster store) returning `429` with
-  `Retry-After`.
-- Cost metering: per-request input/output tokens × a price table (API) or
-  GPU-hour amortized over tokens served (self-hosted). Exposed as Prometheus
-  counters, labeled by client and backend.
-- LoRA adapter from the fine-tuning pipeline served as a second "model"
-  name through vLLM's adapter support.
-- Point the RAG platform and multi-agent platform at the gateway.
+- **Routing policy** in a ConfigMap (`k8s/gateway/policy.json`, ADR 0013):
+  per client, per request tag, by size. Classified text
+  (`classification:S`/`TS`) is **pinned** to the self-hosted model with
+  the wait policy: refused (403) if a caller asks for the API, refused (413)
+  if too big for the self-hosted context, never sent to Claude.
+  Unclassified text keeps the self-hosted-then-Claude default.
+- **Cold-start policy per client or tag**, not one setting for the gateway.
+- **Token quotas** per client, per minute and per day (ADR 0014): reserve
+  before the call, settle to real usage after; `429` + `Retry-After`, or
+  `422` when a single request can never fit. Shared across the two gateway
+  replicas in Valkey (`k8s/redis`); fail open if it's down.
+- **Cost metering** (ADR 0006): `cost_usd` in every response and
+  `gateway_cost_usd_total{backend,client}`; API list price for Claude, an
+  effective per-token GPU rate for self-hosted. Finding before any AWS run:
+  at these prices the L4 costs ~6× more per output token than the fallback.
+- **Capacity test** (`scripts/phase4-capacity.sh`): one replica, no
+  fallback, concurrency 1 → 24; output tokens/s and p95 per step. Sets
+  KEDA's per-replica target (Phase 3 used 4, and one L4 handled 8 flat) and
+  the self-hosted price.
+- **Portfolio clients**, as patches to their own repos:
+  `enterprise-rag-platform` gets a grounded-answer step through the
+  gateway, tagging each request with its chunks' highest classification;
+  `multi-agent-security-platform`'s prompt-injection screener calls the
+  gateway. (The planner uses Claude tool use, which the gateway doesn't
+  proxy, so it stays on the API.)
+- Moved out: serving a LoRA adapter. The fine-tuning pipeline's adapter is
+  for a DistilBERT classifier; vLLM can only serve adapters trained on the
+  model it serves. A Qwen2.5-7B QLoRA run is in "What I'd add next".
 
-**Gate:** a fault-injection run (delete the vLLM pod mid-load) shows zero
-client-visible errors and the fallback ratio in Grafana; a quota test shows
-the 429; at least one real request from each portfolio client appears in the
-gateway's logs.
+**Gate:** (1) a fault-injection run (`scripts/phase4-fault.sh`: delete the
+vLLM pod mid-load) shows zero client-visible errors, the fallback share from
+the gateway's own counters (Grafana is Phase 6), and no `classification:TS`
+request reaching Claude; (2) `scripts/phase4-policy.sh` shows the pin, the
+403, the 413 and a quota `429` with `Retry-After`; (3) the capacity test's
+knee, and KEDA's target changed to match; (4) at least one real request
+from each portfolio client in the gateway's logs.
 
 ## Phase 5 — Eval gate in CI
 

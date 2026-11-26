@@ -47,8 +47,13 @@ class OpenAICompatProvider:
             raise ProviderError("connect_timeout", f"{self.name} connect timed out", retryable=True) from exc
         except httpx.TimeoutException as exc:
             raise ProviderError("timeout", f"{self.name} timed out", retryable=True) from exc
-        except httpx.TransportError as exc:
+        except httpx.ConnectError as exc:
             raise ProviderError("connect_error", f"{self.name} unreachable: {exc}", retryable=True) from exc
+        except httpx.TransportError as exc:
+            # Connected, then lost: the pod was killed mid-generation (Phase 4
+            # fault injection). A chat completion has no side effects, so
+            # another backend, or the same one once it's back, may retry it.
+            raise ProviderError("disconnected", f"{self.name} dropped the request: {exc!r}", retryable=True) from exc
 
         if resp.status_code != 200:
             reason, retryable = classify_http_status(resp.status_code)

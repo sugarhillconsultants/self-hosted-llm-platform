@@ -48,6 +48,10 @@ class AllBackendsFailed(Exception):
 # "it's running and this request failed". Only these are worth waiting out
 # under the "wait" cold-start policy.
 NOT_RUNNING = frozenset({"connect_error", "connect_timeout"})
+# What the wait policy retries: not running yet, or killed mid-request (the
+# replacement pod will be "not running" for a while). Safe to repeat: a chat
+# completion has no side effects.
+WAIT_RETRY = NOT_RUNNING | {"disconnected"}
 
 ColdStartPolicy = Literal["fallback", "wait"]
 
@@ -78,7 +82,7 @@ class Router:
         self.wait_s = wait_s
         self.retry_interval_s = retry_interval_s
 
-    async def _attempt(self, name: str, provider: Provider, messages, max_tokens, temperature):
+    async def _attempt(self, name: str, provider: Provider, messages, max_tokens, temperature, cold_start):
         """One backend call. For the tracked (self-hosted) backend: counted as
         in-flight demand while it runs, and under the "wait" policy, retried
         while the backend isn't running, until wait_s has passed."""
@@ -91,8 +95,8 @@ class Router:
                     return await provider.complete(messages, max_tokens=max_tokens, temperature=temperature)
                 except ProviderError as err:
                     if (
-                        self.cold_start_policy != "wait"
-                        or err.reason not in NOT_RUNNING
+                        cold_start != "wait"
+                        or err.reason not in WAIT_RETRY
                         or time.monotonic() + self.retry_interval_s > deadline
                     ):
                         raise
@@ -116,23 +120,31 @@ class Router:
         temperature: float,
         client: str,
         choice: BackendChoice = "auto",
+        order: list[str] | None = None,
+        cold_start: ColdStartPolicy | None = None,
     ) -> RoutedCompletion:
-        order = self._order(choice)
+        """`order` and `cold_start` come from the routing policy (policy.py);
+        without them, the gateway-wide settings apply (Phases 0-3)."""
+        order = order or self._order(choice)
+        unknown = [n for n in order if n not in self.providers]
+        if unknown:
+            raise ValueError(f"no provider for {unknown}")
+        cold_start = cold_start or self.cold_start_policy
         if self.tracked_backend in order:
             # Counted as self-hosted demand for its whole life, even if the
             # Claude API ends up answering it (ADR 0012).
             with self.demand.wanting():
-                return await self._complete(order, messages, max_tokens, temperature, client)
-        return await self._complete(order, messages, max_tokens, temperature, client)
+                return await self._complete(order, messages, max_tokens, temperature, client, cold_start)
+        return await self._complete(order, messages, max_tokens, temperature, client, cold_start)
 
-    async def _complete(self, order, messages, max_tokens, temperature, client) -> RoutedCompletion:
+    async def _complete(self, order, messages, max_tokens, temperature, client, cold_start) -> RoutedCompletion:
         errors: list[tuple[str, ProviderError]] = []
         request_start = time.perf_counter()
         for name in order:
             provider = self.providers[name]
             start = time.perf_counter()
             try:
-                completion = await self._attempt(name, provider, messages, max_tokens, temperature)
+                completion = await self._attempt(name, provider, messages, max_tokens, temperature, cold_start)
             except ProviderError as err:
                 if name == self.tracked_backend and err.retryable:
                     self.demand.missed()  # for visibility; demand is concurrency

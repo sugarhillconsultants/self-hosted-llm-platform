@@ -1,4 +1,8 @@
-"""Prometheus metrics. Labels stay low-cardinality: backend, outcome, reason, client."""
+"""Prometheus metrics. Labels stay low-cardinality: backend, outcome, reason, client.
+
+`client` is bounded by the CLIENTS list (unknown callers never get a token),
+and tags are never labels: they come from callers.
+"""
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
@@ -57,3 +61,32 @@ def bind_demand(tracker) -> None:
     """Make the demand gauges read the tracker live at scrape time."""
     SELF_HOSTED_DEMAND.set_function(lambda: tracker.snapshot()["self_hosted_demand"])
     SELF_HOSTED_INFLIGHT.set_function(lambda: tracker.inflight_count)
+QUOTA_REJECTIONS = Counter(
+    "gateway_quota_rejections_total",
+    "Requests refused with 429 because a client's token quota was used up.",
+    ["client", "window"],
+    registry=REGISTRY,
+)
+QUOTA_STORE_ERRORS = Counter(
+    "gateway_quota_store_errors_total",
+    "Quota store calls that failed; the request was allowed (fail open).",
+    registry=REGISTRY,
+)
+COST_USD = Counter(
+    "gateway_cost_usd_total",
+    "Estimated spend: API list price, or the self-hosted effective rate per token (ADR 0006).",
+    ["backend", "client"],
+    registry=REGISTRY,
+)
+ROUTE_DECISIONS = Counter(
+    "gateway_route_decisions_total",
+    "Which policy rule chose the backends (pin:<tag> collapses to pin).",
+    ["decided_by"],
+    registry=REGISTRY,
+)
+POLICY_DENIALS = Counter(
+    "gateway_policy_denials_total",
+    "Requests refused by routing policy (403 conflicting backend, 413 too large while pinned).",
+    ["client", "status"],
+    registry=REGISTRY,
+)

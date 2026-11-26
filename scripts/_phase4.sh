@@ -1,0 +1,66 @@
+# Shared by the Phase 4 run scripts. Sourced, not run.
+# shellcheck shell=bash
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+NS=llm
+PY=${PYTHON:-python}
+URL=http://localhost:18080
+# shellcheck disable=SC2034  # used by the scripts that source this
+RUN="$ROOT/loadtest/results/$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "$ROOT/loadtest/results"
+
+preflight() {
+  for tool in kubectl jq curl "$PY"; do command -v "$tool" >/dev/null || { echo "missing: $tool"; exit 1; }; done
+  "$PY" -c 'import httpx' 2>/dev/null || { echo "Python needs httpx: source .venv/bin/activate"; exit 1; }
+  kubectl -n "$NS" rollout status deploy/gateway --timeout=10s >/dev/null 2>&1 \
+    || { echo "Gateway not running: ./scripts/deploy-gateway.sh"; exit 1; }
+  kubectl -n "$NS" get configmap -o name | grep -q gateway-policy \
+    || { echo "No gateway-policy ConfigMap: redeploy with ./scripts/deploy-gateway.sh (Phase 4 gateway)"; exit 1; }
+}
+
+# One warm vLLM replica that KEDA leaves alone: the ScaledObject is paused at 1
+# (autoscaling.keda.sh/paused-replicas), so a test can't be undone by a
+# scale-down, and a deleted pod is replaced by the Deployment, not by KEDA.
+vllm_warm() {
+  kubectl apply -k "$ROOT/k8s/overlays/vllm-autoscaled" >/dev/null
+  kubectl -n "$NS" annotate scaledobject vllm autoscaling.keda.sh/paused-replicas=1 --overwrite >/dev/null
+  echo "== Waiting for one Ready vLLM replica (from zero: ~7 min)"
+  local t0=$SECONDS
+  until [[ "$(kubectl -n "$NS" get deploy vllm -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" == "1" ]]; do
+    (( SECONDS - t0 > 1500 )) && { echo "vLLM not Ready after 25 min"; kubectl -n "$NS" get pods -l app=vllm; exit 1; }
+    sleep 10
+  done
+  echo "   Ready after $((SECONDS - t0)) s"
+}
+
+# Hand vLLM back to KEDA: it scales to zero after its cooldown.
+vllm_release() {
+  kubectl -n "$NS" annotate scaledobject vllm autoscaling.keda.sh/paused-replicas- >/dev/null 2>&1 || true
+  echo "KEDA unpaused: vLLM scales to zero after the cooldown (~12 min), the GPU node a few minutes later."
+}
+
+port_forward() {
+  ( while :; do kubectl -n "$NS" port-forward svc/gateway 18080:8000 >/dev/null 2>&1; sleep 1; done ) &
+  PF=$!
+  for _ in $(seq 1 30); do curl -sf "$URL/health" >/dev/null && return; sleep 1; done
+  echo "port-forward to the gateway failed"; exit 1
+}
+
+stop_port_forward() { kill "${PF:-}" 2>/dev/null; pkill -P "${PF:-0}" 2>/dev/null || true; }
+
+# Gateway counters summed over every gateway pod (each has its own /metrics;
+# a port-forward reaches only one), via the API server's pod proxy.
+metrics_snapshot() {
+  local out=$1 pod
+  : > "$out"
+  for pod in $(kubectl -n "$NS" get pods -l app=gateway -o jsonpath='{.items[*].metadata.name}'); do
+    kubectl get --raw "/api/v1/namespaces/$NS/pods/$pod:8000/proxy/metrics" 2>/dev/null \
+      | grep -E '^gateway_(requests|fallbacks|cost_usd|quota_rejections|quota_store_errors|route_decisions|policy_denials|cold_start_waits)_total' >> "$out"
+  done
+}
+
+# Print the change in each counter between two snapshots, summed across pods.
+metrics_delta() {
+  awk 'NR==FNR { a[$1] += $2; next } { b[$1] += $2 }
+       END { for (k in b) if (b[k] - a[k] != 0) printf "  %-90s %g\n", k, b[k] - a[k] }' "$1" "$2" | sort
+}

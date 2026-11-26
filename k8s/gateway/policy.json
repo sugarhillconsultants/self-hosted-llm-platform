@@ -1,0 +1,31 @@
+{
+  "_comment": "Routing, cold-start, quota and price policy (gateway/app/policy.py, ADRs 0006, 0013, 0014). Kustomize turns this file into the gateway-policy ConfigMap; a change rolls the gateway.",
+  "defaults": {
+    "route": "auto",
+    "quota": {"tokens_per_minute": 20000, "tokens_per_day": 500000}
+  },
+  "clients": {
+    "rag-platform": {
+      "quota": {"tokens_per_minute": 60000, "tokens_per_day": 2000000}
+    },
+    "injection-screener": {
+      "quota": {"tokens_per_minute": 30000}
+    },
+    "loadtest": {
+      "quota": {"tokens_per_minute": 400000, "tokens_per_day": 5000000}
+    },
+    "quota-demo": {
+      "quota": {"tokens_per_minute": 2000, "tokens_per_day": 20000}
+    }
+  },
+  "tags": {
+    "classification:U": {},
+    "classification:S": {"route": "self_hosted", "cold_start": "wait"},
+    "classification:TS": {"route": "self_hosted", "cold_start": "wait"}
+  },
+  "self_hosted_max_context_tokens": 8192,
+  "prices": {
+    "anthropic": {"input_per_mtok": 0.10, "output_per_mtok": 0.50},
+    "self_hosted": {"input_per_mtok": 0.0, "output_per_mtok": 3.24}
+  }
+}

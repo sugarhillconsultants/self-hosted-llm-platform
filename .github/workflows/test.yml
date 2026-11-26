@@ -3,9 +3,9 @@ name: test
 on:
   push:
     branches: [main]
-    paths: ["gateway/**", ".github/workflows/test.yml"]
+    paths: ["gateway/**", "k8s/gateway/policy.json", ".github/workflows/test.yml"]
   pull_request:
-    paths: ["gateway/**", ".github/workflows/test.yml"]
+    paths: ["gateway/**", "k8s/gateway/policy.json", ".github/workflows/test.yml"]
 
 permissions:
   contents: read
@@ -24,6 +24,8 @@ jobs:
           cache: pip
           cache-dependency-path: gateway/requirements-dev.txt
       - run: pip install -r requirements-dev.txt
+      # The quota store is also tested against a real Redis server.
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends redis-server
       - run: python -m pytest -q
       - name: Build image
         run: docker build -t gateway:${{ github.sha }} .

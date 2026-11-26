@@ -67,6 +67,13 @@ class Settings:
     # as demand (keeps vLLM requested while traffic is being served elsewhere).
     demand_window_s: float = 120.0
 
+    # Phase 4: routing, quota and price policy (policy.py, ADRs 0006, 0013, 0014).
+    # No file: Phase 0-3 behavior, no quotas, no prices.
+    policy_file: str | None = None
+    # Shared quota counters across gateway replicas. Unset: in-process memory,
+    # correct only with one replica.
+    quota_redis_url: str | None = None
+
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Settings":
         env = dict(os.environ if env is None else env)
@@ -107,4 +114,6 @@ class Settings:
             cold_start_policy=policy,
             self_hosted_wait_s=float(env.get("SELF_HOSTED_WAIT_S", "600")),
             demand_window_s=float(env.get("DEMAND_WINDOW_S", "120")),
+            policy_file=env.get("POLICY_FILE") or None,
+            quota_redis_url=env.get("QUOTA_REDIS_URL") or None,
         )

@@ -33,6 +33,8 @@ spec:
               value: http://local-model.llm.svc.cluster.local:8080
             - name: SELF_HOSTED_MODEL
               value: local-model
+            - name: POLICY_FILE
+              value: /etc/gateway/policy.json
           envFrom:
             - secretRef:
                 name: gateway-secrets
@@ -48,3 +50,11 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: policy
+              mountPath: /etc/gateway
+              readOnly: true
+      volumes:
+        - name: policy
+          configMap:
+            name: gateway-policy

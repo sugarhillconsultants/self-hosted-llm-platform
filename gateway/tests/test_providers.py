@@ -199,3 +199,17 @@ def test_config_reads_new_settings():
     assert s.self_hosted_connect_timeout_s == 1.5 and s.anthropic_send_temperature
     default = Settings.from_env({"JWT_SECRET": "x" * 32, "CLIENTS": "a:b"})
     assert default.self_hosted_connect_timeout_s == 2.0 and not default.anthropic_send_temperature
+
+
+@pytest.mark.parametrize("exc_type", [httpx.RemoteProtocolError, httpx.ReadError])
+def test_openai_compat_dropped_mid_request_is_disconnected_not_connect_error(exc_type):
+    # Phase 4 fault injection: the vLLM pod is deleted while generating.
+    # "connect_error" would claim it never connected, and would make the wait
+    # policy and the logs tell the wrong story.
+    def handler(req):
+        raise exc_type("Server disconnected without sending a response.", request=req)
+
+    p = OpenAICompatProvider("http://model:8080", "m", timeout_s=5, transport=transport(handler))
+    with pytest.raises(ProviderError) as exc:
+        call(p)
+    assert exc.value.reason == "disconnected" and exc.value.retryable
