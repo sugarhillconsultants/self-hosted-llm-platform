@@ -26,6 +26,6 @@
   "self_hosted_max_context_tokens": 8192,
   "prices": {
     "anthropic": {"input_per_mtok": 0.10, "output_per_mtok": 0.50},
-    "self_hosted": {"input_per_mtok": 0.0, "output_per_mtok": 3.24}
+    "self_hosted": {"input_per_mtok": 0.0, "output_per_mtok": 0.63}
   }
 }

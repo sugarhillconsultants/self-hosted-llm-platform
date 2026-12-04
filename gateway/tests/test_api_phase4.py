@@ -147,3 +147,24 @@ def test_no_policy_file_keeps_phase_3_behavior(make_client):
     assert resp.status_code == 200
     assert resp.json()["cost_usd"] == 0.0
     assert not any(h.startswith("x-quota") for h in resp.headers)
+
+
+def test_backend_auth_failure_is_502_not_the_clients_401(make_client):
+    # Phase 4 AWS session: the cluster's Claude key was missing; Claude's 401
+    # reached the client, whose own token was fine (incident #12).
+    api = FakeProvider("anthropic", error=ProviderError("upstream_4xx", "invalid x-api-key", retryable=False, status=401))
+    client = make_client(FakeProvider("self_hosted"), api, policy=POLICY)
+    resp = client.post("/v1/chat", json=chat("x" * 3000), headers=auth_header(client))  # too_large: Claude only
+    assert resp.status_code == 502
+    assert resp.json()["errors"] == [{"backend": "anthropic", "reason": "upstream_4xx"}]
+
+
+def test_request_faults_still_pass_through(make_client):
+    for status in (400, 413, 422):
+        bad = FakeProvider("self_hosted", error=ProviderError("upstream_4xx", "bad", retryable=False, status=status))
+        client = make_client(bad, FakeProvider("anthropic"), policy=POLICY)
+        assert client.post("/v1/chat", json=chat(), headers=auth_header(client)).status_code == status
+    for status in (401, 403, 404, 429):
+        bad = FakeProvider("self_hosted", error=ProviderError("upstream_4xx", "x", retryable=False, status=status))
+        client = make_client(bad, FakeProvider("anthropic"), policy=POLICY)
+        assert client.post("/v1/chat", json=chat(), headers=auth_header(client)).status_code == 502

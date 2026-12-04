@@ -56,7 +56,11 @@ metrics_snapshot "$RUN-metrics-after.txt"
 
 {
   echo "== Fault injection: deleted $OLD at $(date -u -d "@$KILLED_AT" +%H:%M:%SZ 2>/dev/null || date -u -r "$KILLED_AT" +%H:%M:%SZ)${FORCE[*]+ (forced)}"
-  echo "   replacement Ready after: ${READY_AT:+$((READY_AT - KILLED_AT)) s}${READY_AT:-not within the run}"
+  if [[ -n "$READY_AT" ]]; then
+    echo "   replacement Ready after: $((READY_AT - KILLED_AT)) s"
+  else
+    echo "   replacement Ready after: not within the run"
+  fi
   # Same GPU node after the old pod's grace period, or a second node from
   # Karpenter (the NodePool allows 2 GPUs): record which.
   kubectl -n "$NS" get pods -l app=vllm -o wide --no-headers | awk '{print "   vLLM pod now: " $1 " on " $7}'

@@ -56,7 +56,22 @@ API_KEY="${ANTHROPIC_API_KEY:-}"
 if [[ -z "$API_KEY" ]]; then
   API_KEY="$(kubectl -n llm get secret gateway-secrets -o jsonpath='{.data.ANTHROPIC_API_KEY}' 2>/dev/null | base64 --decode 2>/dev/null || true)"
 fi
-[[ -n "$API_KEY" ]] || echo "Note: no ANTHROPIC_API_KEY; requests during a cold start will fail instead of falling back."
+# Incident #12: a gateway deployed without a working key looks healthy until
+# the first fallback, which then fails with the API's 401. Refuse instead;
+# NO_FALLBACK_KEY=1 deploys deliberately without one (fallback then fails).
+# The literal placeholder from a pasted command block (sk-ant-...) has been
+# deployed once already; it passes a prefix check, so reject it by name.
+if [[ "$API_KEY" != sk-ant-* || "$API_KEY" == *"..."* || ${#API_KEY} -lt 40 ]]; then
+  if [[ "${NO_FALLBACK_KEY:-}" == 1 ]]; then
+    echo "Note: deploying without a Claude API key (NO_FALLBACK_KEY=1): fallback requests will fail."
+    API_KEY=""
+  else
+    echo "No usable ANTHROPIC_API_KEY: not set in this shell, and none stored in the cluster."
+    echo "  export ANTHROPIC_API_KEY=sk-ant-...   (type or paste it in your terminal only)"
+    echo "Or deploy without fallback on purpose: NO_FALLBACK_KEY=1 $0 $*"
+    exit 1
+  fi
+fi
 kubectl -n llm create secret generic gateway-secrets \
   --from-literal=JWT_SECRET="$JWT_SECRET" \
   --from-literal=CLIENTS="$CLIENTS" \

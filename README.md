@@ -3,8 +3,8 @@
 Self-hosted open-weight LLM serving on AWS EKS (Terraform, vLLM, KEDA scale-to-zero), with an LLM gateway for routing, fallback and cost control, and a CI eval gate that blocks regressions.
 
 <!-- Badges: fill in once each claim is true, not before. -->
-![Status](https://img.shields.io/badge/Status-Phases_0--3_verified-yellow?style=flat-square)
-![Incidents](https://img.shields.io/badge/Incidents-11_documented-orange?style=flat-square)
+![Status](https://img.shields.io/badge/Status-Phases_0--4_verified-yellow?style=flat-square)
+![Incidents](https://img.shields.io/badge/Incidents-13_documented-orange?style=flat-square)
 ![EKS](https://img.shields.io/badge/AWS-EKS-FF9900?style=flat-square&logo=amazonaws&logoColor=white)
 ![Terraform](https://img.shields.io/badge/Terraform-IaC-7B42BC?style=flat-square&logo=terraform&logoColor=white)
 ![vLLM](https://img.shields.io/badge/vLLM-self--hosted-blue?style=flat-square)
@@ -83,7 +83,7 @@ Design decisions are recorded as ADRs in [`docs/decisions/`](docs/decisions/).
 | `k8s/vllm/` | vLLM v0.34.0 serving Qwen2.5-7B-Instruct (weights pinned to a commit) on the GPU node; 25-minute startup probe for cold starts |
 | `k8s/karpenter/` | The `gpu` NodePool (g6 / NVIDIA L4, Spot first, max 1 GPU, removed when empty) and its EC2NodeClass |
 | `k8s/platform/` | Helm values for Karpenter and the NVIDIA device plugin |
-| `k8s/keda/` | KEDA ScaledObject: vLLM 0–2 replicas on gateway-reported demand (4 concurrent per replica), 10-minute cooldown |
+| `k8s/keda/` | KEDA ScaledObject: vLLM 0–2 replicas on gateway-reported demand (24 concurrent per replica, from the Phase 4 capacity test), 10-minute cooldown |
 | `k8s/overlays/eks/` | The gateway on EKS: 2 replicas on system nodes, Valkey, a PodDisruptionBudget, cold-start policy setting |
 | `k8s/overlays/vllm-autoscaled/` | vLLM starting at 0 replicas plus its ScaledObject |
 | `k8s/gateway/` | Gateway Deployment and Service, and `policy.json`: routing, quotas and prices per client and tag, generated into a ConfigMap |
@@ -93,7 +93,7 @@ Design decisions are recorded as ADRs in [`docs/decisions/`](docs/decisions/).
 | `k8s/observability/` | Prometheus scrape config, Grafana dashboards (JSON), OTel collector |
 | `gateway/app/` | FastAPI gateway: client-credentials JWT auth, policy routing (classified text pinned to self-hosted), fallback, cold-start policy per client or tag, token quotas (429 + `Retry-After`), cost per request, self-hosted demand for KEDA (`/scaling`), Prometheus metrics (OTel in Phase 6) |
 | `gateway/app/providers/` | One adapter per backend behind a common interface: `openai_compat.py` (vLLM or llama.cpp) and `anthropic.py` |
-| `gateway/tests/` | Router, API, provider, demand, cold-start, policy and quota tests with mocked backends; the Redis store also against a real `redis-server` (117 tests) |
+| `gateway/tests/` | Router, API, provider, demand, cold-start, policy and quota tests with mocked backends; the Redis store also against a real `redis-server` (119 tests) |
 | `evals/golden/` | Versioned golden eval sets (JSONL), one per capability |
 | `evals/scorers/` | Exact-match, groundedness, refusal-correctness, and LLM-as-judge scorers |
 | `evals/baselines/` | Last accepted scores per model/prompt version — what the CI gate compares against |
@@ -157,25 +157,43 @@ Last request → no GPU                   → 22 m 11 s = 2 m window + 10 m cool
 Cost of the phase                       → ~$2.40 estimated AWS, plus fallback API usage
 ```
 
-AWS (Phases 4–7), not yet run:
+Phase 4, the gateway as a platform (us-east-1, 2026-12-04). Full output:
+[`docs/evidence/phase-4.md`](docs/evidence/phase-4.md).
 
 ```
-POST /v1/chat (self-hosted)            → <response, latency, tokens>
-POST /v1/chat (vLLM killed mid-test)   → <fallback to Claude API, latency delta>
-quota exceeded for client X            → <429 + header>
+vLLM pod deleted mid-load              → 0 client-visible errors; 212 of 736 answered by Claude, all during the 4-min outage
+classification:TS during that outage   → 0 sent to Claude; waited for the replacement (longest 231 s)
+TS asking for Claude / TS too big      → 403 / 413, by policy, before any backend is called
+quota-demo, 10 concurrent requests     → 7 × 200, 3 × 429 with Retry-After; shared across gateway replicas in Valkey
+One L4, 1 → 96 concurrent requests     → 18.5 → 1,073 output tokens/s, p50 7.3 s → 11.5 s, no knee, 0 errors
+KEDA target per replica                → 4 → 24 (p95 within 20% of a single request)
+Cost per M output tokens, self-hosted  → $12.09 at 1 client, $0.63 at 24, $0.21 at 96 (Claude Haiku: $0.50)
+RAG /ask with a TS chunk in context    → pinned to self-hosted, grounded answer citing both passages
+Injection screener on Qwen2.5-7B       → 3/3 hand-written cases right under U and TS (not yet a measurement)
+Cost of the phase                      → ~$2.90 estimated
+```
+
+AWS (Phases 5–7), not yet run:
+
+```
 eval gate on a deliberately bad prompt → <PR blocked, scores vs baseline>
 ```
 
 ### Self-hosted vs API: the actual numbers
 
-| Metric | Self-hosted (vLLM, `<model>`, `<instance>`) | Claude API (`<model>`) |
+| Metric | Self-hosted (vLLM 0.34, Qwen2.5-7B-Instruct bf16, `g6.xlarge` / L4) | Claude API (Claude Haiku 5.5) |
 |---|---|---|
-| p50 latency | | |
-| p95 latency | | |
-| Throughput (tokens/s) | | |
-| Cost per 1K output tokens | | |
-| Cold start | | n/a |
-| Eval score (golden set) | | |
+| p50 latency, ≤128-token answer | 7.3 s alone; 8.6 s at 24 concurrent; 11.5 s at 96 | ~1.1 s (Phase 3, during cold starts) |
+| p95 latency | 7.4 s alone; 8.7 s at 24 concurrent | not measured separately |
+| Throughput, one GPU | 18.5 tokens/s per stream; 1,073 tokens/s total at 96 concurrent | per-account rate limits, not hardware |
+| Cost per 1K output tokens | $0.0121 at 1 client, $0.00063 at 24, $0.00021 at 96 (On-Demand, busy GPU only) | $0.0005 |
+| Cold start from zero | ~6–9 min (GPU node + model load); ~3–4 min with the node already up | n/a |
+| Eval score (golden set) | Phase 5 | Phase 5 |
+
+Self-hosting's cost depends on load: below ~30 concurrent requests per GPU
+it costs more per token than Claude Haiku, and idle or cold-start GPU time
+isn't in these numbers at all (ADR 0006). Its other reason, keeping
+classified text in the cluster, holds at any load (ADR 0013).
 
 Methodology and raw outputs: [`docs/evidence/`](docs/evidence/). The
 break-even point (requests/day at which self-hosting becomes cheaper) is
@@ -268,13 +286,19 @@ make running       # double-check
   chunk the client forgets to tag is routed like unclassified text (ADR
   0013); a client-level pin with an explicit opt-out per request would make
   the safe path the default.
-- **Set the KEDA target from measured capacity, not a guess.** Phase 3's
-  target of 4 concurrent requests per replica launched a second GPU that
-  wasn't needed: one L4 served 8 clients with the same median latency.
-  Phase 4's load test finds the knee, and the target follows from it.
-- **Cold-start policy per client, not per gateway.** Fallback for
-  interactive callers, wait for batch or for data that must stay in the
-  cluster. Both are measured; today it is one setting for everyone.
+- **Re-measure capacity with RAG-sized prompts.** Phase 4's curve used
+  ~40-token prompts; real `/ask` prompts with four retrieved chunks are
+  1,000+ tokens, which costs prefill time and KV-cache memory per request.
+  KEDA's target of 24 is a guess at that headroom until it's measured.
+- **Keep the GPU type in every measurement.** The NodePool allows L4 and
+  A10G, which differ ~2× in decode speed; Phase 4's fault test ran on an
+  A10G without anyone choosing it. Scripts now print it; reports should
+  carry it as a column.
+- ~~**Set the KEDA target from measured capacity, not a guess.**~~ Done in
+  Phase 4: no knee up to 96 concurrent; target 4 → 24 on a latency budget.
+- ~~**Cold-start policy per client, not per gateway.**~~ Done in Phase 4:
+  per client or per tag in `policy.json`; classified text waits, everything
+  else falls back.
 - ~~**Measure what the caller waits, not just the backend that answered.**~~
   Done in Phase 3: `total_latency_ms` in every response and the
   `gateway_request_duration_seconds{served_by,fallback}` histogram.

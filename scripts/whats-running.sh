@@ -21,7 +21,10 @@ export AWS_PAGER=""
 
 if [[ "${1:-}" == "--all-regions" ]]; then
   regions=$(aws ec2 describe-regions --query 'Regions[].RegionName' --output text 2>&1) || {
-    echo "Cannot list regions: $regions"; exit 2; }
+    echo "Cannot check: AWS credentials are not working (could not list regions)."
+    echo "  $regions" | grep -v '^  $'
+    echo "Run: aws sso login --profile \"${AWS_PROFILE:-llm-platform}\""
+    exit 2; }
   worst=0
   for r in $regions; do
     AWS_REGION=$r "$0" > /tmp/whats-running.$$ 2>&1

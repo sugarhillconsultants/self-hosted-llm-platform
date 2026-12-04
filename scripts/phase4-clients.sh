@@ -35,7 +35,7 @@ RAG_PID=""
 trap 'kill $RAG_PID 2>/dev/null; stop_port_forward; vllm_release' EXIT
 port_forward
 OUT="$RUN-clients.txt"
-SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+mark_logs
 
 {
   echo "== multi-agent-security-platform: injection screener through the gateway"
@@ -64,7 +64,7 @@ SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
   echo
   echo "== Gateway log lines from both clients (all gateway pods)"
-  kubectl -n "$NS" logs -l app=gateway --since-time="$SINCE" --tail=-1 --prefix \
+  logs_since_mark \
     | grep -E 'client=(rag-platform|injection-screener)' | cut -c1-260
 } 2>&1 | tee "$OUT"
 echo

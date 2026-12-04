@@ -31,6 +31,22 @@ vllm_warm() {
     sleep 10
   done
   echo "   Ready after $((SECONDS - t0)) s"
+  # Which GPU this run measured: the NodePool allows g6 (L4) and g5 (A10G),
+  # and they differ ~2x in decode speed. Phase 4's capacity runs didn't
+  # record it; the fault run happened to (g5.xlarge).
+  local node
+  node=$(kubectl -n "$NS" get pods -l app=vllm -o jsonpath='{.items[0].spec.nodeName}')
+  kubectl get node "$node" --no-headers \
+    -o custom-columns='T:.metadata.labels.node\.kubernetes\.io/instance-type,C:.metadata.labels.karpenter\.sh/capacity-type,Z:.metadata.labels.topology\.kubernetes\.io/zone' \
+    | awk -v n="$node" '{print "   on " $1 " (" $2 ", " $3 "), node " n}'
+}
+
+# Log lines since a point measured by the CLUSTER's clock. --since-time with
+# a timestamp from this machine's clock silently dropped every line when the
+# Mac ran ~40 s ahead of the nodes (Phase 4 clients run).
+mark_logs() { LOG_MARK=$SECONDS; }
+logs_since_mark() {
+  kubectl -n "$NS" logs -l app=gateway --since="$(( SECONDS - LOG_MARK + 30 ))s" --tail=-1 --prefix
 }
 
 # Hand vLLM back to KEDA: it scales to zero after its cooldown.

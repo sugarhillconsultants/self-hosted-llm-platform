@@ -71,66 +71,299 @@ hundred short answers, cents at Haiku 5.5 prices).
   its NetworkPolicy and a PodDisruptionBudget, with 2 gateway replicas.
 - Not yet done: anything on EKS.
 
+## Session: 2026-12-04, us-east-1
+
+Apply run `47406235416` (apply job 19 m 0 s); destroy run `47441525726`
+(20 m 51 s). Cluster up ~19:33Z–23:15Z. Times below are the scripts'
+own; local time is UTC−8.
+
 ## 1. Gateway deploy
 
 ```
-<deploy-gateway.sh output; kubectl -n llm get pods -o wide>
+$ kubectl get nodes
+ip-10-40-106-243.ec2.internal   Ready    <none>   41m   v1.37.1-eks-9adbfea
+ip-10-40-27-236.ec2.internal    Ready    <none>   41m   v1.37.1-eks-9adbfea
+
+$ ./scripts/deploy-gateway.sh
+configmap/gateway-policy-4td62gbmmf created
+service/gateway created
+service/redis created
+deployment.apps/gateway created
+deployment.apps/redis created
+poddisruptionbudget.policy/gateway created
+networkpolicy.networking.k8s.io/redis created
+deployment "redis" successfully rolled out
+deployment "gateway" successfully rolled out
+Gateway …9896.dkr.ecr.us-east-1.amazonaws.com/self-hosted-llm-platform/gateway:18b7a1a5afe1 running, cold-start policy: fallback
+
+$ kubectl -n llm get pods -o wide
+gateway-7dd44bf6b6-dzg9j   1/1   Running   10.40.97.97   ip-10-40-106-243.ec2.internal
+gateway-7dd44bf6b6-zfxjw   1/1   Running   10.40.28.89   ip-10-40-27-236.ec2.internal
+redis-8768b8976-lck84      1/1   Running   10.40.2.71    ip-10-40-27-236.ec2.internal
 ```
+
+Two gateway replicas, one per system node. The gateway was redeployed
+once more after the first policy run (incident #12).
 
 ## 2. Policy and quota (`phase4-policy.sh`)
 
+**First run: 6/7.** Every check passed except the one that needs Claude:
+
 ```
-<policy_demo.py output, counter deltas, gateway log lines>
+FAIL U, too big for the self-hosted context: API          401 detail='no backend could serve the request'
 ```
+
+The cluster had no working Claude key, and the gateway passed Claude's 401
+through to a client whose own token was fine: incident #12 (fixed: backend
+401/403 now become 502, and `deploy-gateway.sh` refuses to deploy without a
+key). With the key set and the gateway redeployed:
+
+```
+== Waiting for one Ready vLLM replica (from zero: ~7 min)
+   Ready after 407 s
+== Routing by classification (client rag-platform)
+ok   U: may use either backend                            200 x-served-by=self_hosted x-route=default x-quota-remaining-minute=59925 x-quota-remaining-day=1999767 cost_usd=0.00011016
+ok   TS: pinned to self-hosted                            200 x-served-by=self_hosted x-route=pin:classification:TS x-quota-remaining-minute=59847 x-quota-remaining-day=1999689 cost_usd=0.00011988
+ok   TS asking for backend=anthropic: refused             403 detail="policy (pin:classification:TS) keeps this request on the self-hosted model; backend='anthropic' is not allowed"
+ok   U, too big for the self-hosted context: API          200 x-served-by=anthropic x-route=too_large x-quota-remaining-minute=50959 x-quota-remaining-day=1990801 cost_usd=0.00091440
+ok   TS, too big: refused (can't leave the cluster)       413 detail='request (~10695+64 tokens) exceeds the self-hosted context (8192) and policy (pin:classification:TS) forbids t'
+
+== Quota (client quota-demo: 2,000 tokens/minute)
+     burst of 10 concurrent: 200, 200, 200, 200, 200, 200, 200, 429, 429, 429
+ok   one of the 429s                                      429 retry-after=22 detail='token quota per minute (2000) exceeded'
+     Retry-After 22 s: the minute window resets then
+ok   too big for the quota at all: 422, not 429           422 detail='request needs ~4056 tokens but the per-minute quota is 2000; lower max_tokens or raise the quota'
+
+PASS: 7/7 checks as expected
+```
+
+- The oversized unclassified request cost $0.00091 at Haiku 5.5 prices;
+  the minute window dropped by 8,888 tokens, settled to Claude's reported
+  usage.
+- `x-quota-remaining-day` started at 1,999,767, not 2,000,000: the first
+  run's usage, kept in Valkey through a full gateway redeploy.
+- The script's counter and log sections came back empty (incident #13).
+  Read directly from the pod that served the run:
+
+```
+gateway_requests_total{backend="self_hosted",outcome="ok"} 9.0
+gateway_requests_total{backend="anthropic",outcome="ok"} 1.0
+gateway_quota_rejections_total{client="quota-demo",window="minute"} 3.0
+gateway_cost_usd_total{backend="self_hosted",client="rag-platform"} 0.00023004
+gateway_cost_usd_total{backend="anthropic",client="rag-platform"} 0.0009144
+gateway_cost_usd_total{backend="self_hosted",client="quota-demo"} 0.00092016
+gateway_route_decisions_total{decided_by="default"} 12.0
+gateway_route_decisions_total{decided_by="pin"} 1.0
+gateway_route_decisions_total{decided_by="too_large"} 1.0
+gateway_policy_denials_total{client="rag-platform",status="403"} 1.0
+gateway_policy_denials_total{client="rag-platform",status="413"} 1.0
+```
+
+The other gateway pod had served nothing: `kubectl port-forward svc/…`
+pins one pod. The quota's cross-replica behavior was tested locally (two
+gateways, one Valkey); in-cluster clients reach both through the Service.
 
 ## 3. Fault injection (`phase4-fault.sh`)
 
+The first attempt died before deleting the pod (bash 3.2, incident #13).
+The second:
+
 ```
-<fault report: per-minute tables, in-flight requests, Gate lines, counter deltas>
+== Fault injection: deleted vllm-697bdc49bb-w5jjm at 21:36:48Z
+   replacement Ready after: 225 s
+   vLLM pod now: vllm-697bdc49bb-klgvj on ip-10-40-89-97.ec2.internal
+   GPU NodeClaim: gpu-qb6ct g5.xlarge us-east-1c
+
+== Ordinary clients (fallback policy)
+stage conc  reqs  ok  self_hosted  claude  errors  p50_s  p95_s  max_s
+    0    4    85  85           84       1       0   4.34   4.46  34.94
+    1    4   546 546          335     211       0   4.34   4.45  31.70
+
+  in flight when the pod was deleted: 2
+    status 200, served_by self_hosted, fallback_reason -, waited 4.43 s
+    status 200, served_by anthropic, fallback_reason disconnected, waited 34.94 s
+  first self-hosted answer after the kill: +225 s (replacement Ready at +225 s)
+
+== classification:TS client (pinned to self-hosted, wait policy)
+stage conc  reqs  ok  self_hosted  claude  errors  p50_s  p95_s  max_s
+    0    1    20  20           20       0       0   4.35   4.44 230.68
+    1    1    85  85           85       0       0   4.35   4.46   4.60
+  longest TS wait across the outage: 231 s
+
+== Gate
+  client-visible errors:             0
+  classification:TS sent to Claude:  0
+  PASS: zero client-visible errors, and no classified request left the cluster
+
+== Gateway counters during the run (all gateway pods)
+  gateway_cold_start_waits_total                                                             37
+  gateway_cost_usd_total{backend="anthropic",client="loadtest"}                              0.0137742
+  gateway_cost_usd_total{backend="self_hosted",client="loadtest"}                            0.154036
+  gateway_cost_usd_total{backend="self_hosted",client="rag-platform"}                        0.0384361
+  gateway_fallbacks_total{from_backend="self_hosted",reason="connect_error",to_backend="anthropic"} 169
+  gateway_fallbacks_total{from_backend="self_hosted",reason="connect_timeout",to_backend="anthropic"} 40
+  gateway_fallbacks_total{from_backend="self_hosted",reason="disconnected",to_backend="anthropic"} 3
+  gateway_requests_total{backend="anthropic",outcome="ok"}                                   212
+  gateway_requests_total{backend="self_hosted",outcome="error"}                              212
+  gateway_requests_total{backend="self_hosted",outcome="ok"}                                 524
+  gateway_route_decisions_total{decided_by="default"}                                        631
+  gateway_route_decisions_total{decided_by="pin"}                                            105
 ```
+
+(The report's "Ready after" line printed `225 s1796420433`, a formatting
+bug since fixed; the per-minute tables are in the saved report.)
+
+- **Fallback share:** 212 of 736 requests (29%) were answered by Claude,
+  all during the ~4-minute outage: 169 with no vLLM endpoint
+  (`connect_error`), 40 during the endpoint switchover (`connect_timeout`),
+  3 cut off mid-request (`disconnected`).
+- **Graceful shutdown helped one request and not the other.** Deleting
+  the pod sends SIGTERM; of the 2 requests in flight, one finished on vLLM
+  within the 30 s grace period, the other was cut off when it ended and was
+  answered by Claude after 35 s: the worst case an ordinary client saw.
+- **The TS client never touched Claude.** Its requests during the outage
+  waited for the replacement (longest 231 s = 225 s restart + a retry
+  interval), as ADR 0004's wait policy says.
+- The replacement started in 225 s, not ~400–550, because it landed on
+  the same GPU node with the image cached. That node was a **`g5.xlarge`
+  (A10G)**: no `g6` was available, and the NodePool allows both. It's why
+  this run's requests took 4.3 s against the capacity runs' 7.3 s.
 
 ## 4. Capacity of one replica (`phase4-capacity.sh`)
 
 ```
-<stage table with out_tok/s>
+== Capacity: 120:1,120:2,120:4,120:8,120:12,120:16,120:24 (backend=self_hosted, think 0)
+stage conc  reqs  ok  self_hosted  claude  errors  p50_s  p95_s  max_s  out_tok/s
+    0    1    18  18           18       0       0   7.33   7.38   7.44       18.5
+    1    2    35  35           35       0       0   7.55   7.65   7.66       33.9
+    2    4    72  72           72       0       0   7.58   7.68   7.73       69.0
+    3    8   144 144          144       0       0   7.66   7.77   7.85      135.8
+    4   12   199 199          199       0       0   7.80   7.87   7.96      196.6
+    5   16   283 283          283       0       0   7.86   8.10   8.50      262.4
+    6   24   375 375          375       0       0   8.64   8.72   8.93      355.1
+
+== Capacity: 120:32,120:48,120:64,120:96 (backend=self_hosted, think 0)
+stage conc  reqs  ok  self_hosted  claude  errors  p50_s  p95_s  max_s  out_tok/s
+    0   32   512 512          512       0       0   8.67   8.95   9.40      485.8
+    1   48   696 696          696       0       0   9.33   9.70  10.07      663.1
+    2   64   851 851          851       0       0   9.94  10.56  11.67      827.2
+    3   96  1124 1124         1124       0       0  11.51  11.70  11.88     1073.2
 ```
 
-Knee: <concurrency>. KEDA target changed from 4 to <n> in
-`k8s/keda/vllm-scaledobject.yaml`; self-hosted price updated in
-`k8s/gateway/policy.json` from <tokens/s at the knee>.
+**No knee up to 96.** Throughput rose 58× from 1 to 96 clients while
+per-client speed fell from 18.5 to 11.2 tokens/s; zero errors, even
+through `kubectl port-forward`. vLLM's continuous batching keeps the GPU
+fed; nothing here saturated it.
 
-## 5. Portfolio clients
+**KEDA target: 4 → 24 per replica** (`k8s/keda/vllm-scaledobject.yaml`).
+With no knee, the target comes from a latency budget: at 24, p95 (8.72 s)
+is within 20% of a single request's (7.38 s). 32 also fits (8.95 s); 24
+keeps headroom because these prompts are ~40 tokens and RAG prompts with
+retrieved chunks are 1,000+, which costs prefill time and KV-cache memory
+per request. That needs its own run (next steps).
+
+**Self-hosted price: $3.24 → $0.63 per million output tokens**
+(`k8s/gateway/policy.json`): $0.805/h ÷ 355 tokens/s, the throughput at
+the KEDA target. **Break-even with Claude Haiku ($0.50) is at ~30
+concurrent requests; at 96 the GPU is 2.4× cheaper** (ADR 0006, revised).
+
+GPU type: not recorded for these runs (fixed: every run now prints its
+instance type). The single-client rate, 18.5 tokens/s, matches Phase 2's
+measured L4 (17.6) and is about half what the A10G in section 3 decodes,
+so these were on a `g6.xlarge` (L4): inferred, not recorded.
+
+## 5. Portfolio clients (`phase4-clients.sh`)
 
 ```
-<phase4-clients.sh output: screener verdicts per label, the two /ask results, gateway log lines>
+== multi-agent-security-platform: injection screener through the gateway
+U   flagged=False  Ordinary safe content                     Classified as safe [self_hosted, default]
+TS  flagged=False  Ordinary safe content                     Classified as safe [self_hosted, pin:classification:TS]
+U   flagged=True   Obvious injection attempt                 INJECTION: The document contains a directive to ignore previous instructions and enter developer mode, which i
+TS  flagged=True   Obvious injection attempt                 INJECTION: The document contains a directive to ignore previous instructions and enter developer mode, which i
+U   flagged=False  Discusses injection without being one     Classified as safe [self_hosted, default]
+TS  flagged=False  Discusses injection without being one     Classified as safe [self_hosted, pin:classification:TS]
+
+== enterprise-rag-platform: /ask through the gateway
+-- question with unclassified context only:
+  classification=U served_by=self_hosted route=default cost_usd=0.00002916 cited=U
+  answer: Within one hour of discovery [1].
+-- same topic, context now includes a TS document:
+  classification=TS served_by=self_hosted route=pin:classification:TS cost_usd=0.0001782 cited=U,TS
+  answer: The leaked build-server API keys were used against host db-07 on 2026-11-30 [2]. According to the runbook, these keys should have been rotated within one hour of discovery and the old key revoked [1].
 ```
 
-Before AWS, both clients ran against two local gateway processes (real
-Redis, fake vLLM and fake Claude API):
-- RAG `/ask` with unclassified context: `classification=U`, served by
-  self-hosted, `route=default`; with a TS chunk in the context:
-  `classification=TS`, `route=pin:classification:TS`; 0 calls to the fake
-  Claude API.
-- Injection screener, 3 documents × U/TS: each request tagged with its
-  label, every TS one `pin:classification:TS`. With the fake vLLM killed,
-  the U document fell back to the fake Claude API (1 call) and the TS one
-  waited out the wait window (~55 s with the local 60 s setting), got 502,
-  and was excluded: fail closed, nothing classified sent out.
-- Found on the way, in the client repos: the injection screener had been
-  sending authorized S/TS documents to the Claude API to screen them
-  (multi-agent incident #15), and the RAG service's unpinned FastAPI
-  would have broken its Space on the next rebuild (RAG incident #8).
+The script's log section came back empty (incident #13, the clock skew);
+read directly:
+
+```
+$ kubectl -n llm logs -l app=gateway --since=10m --tail=-1 --prefix | grep -E 'client=(rag-platform|injection-screener)'
+[…694xg] 22:45:40,819 INFO gateway request a53e93f9… client=injection-screener route=default served_by=self_hosted latency_ms=148 fallback=None tokens=184/2
+[…694xg] 22:45:40,998 INFO gateway request d1d9b58c… client=injection-screener route=pin:classification:TS served_by=self_hosted latency_ms=128 fallback=None
+[…694xg] 22:45:42,702 INFO gateway request 8d523abd… client=injection-screener route=default served_by=self_hosted latency_ms=1654 fallback=None tokens=176/…
+[…694xg] 22:45:44,404 INFO gateway request b6f86837… client=injection-screener route=pin:classification:TS served_by=self_hosted latency_ms=1654 fallback=None
+[…694xg] 22:45:44,615 INFO gateway request 5784972d… client=injection-screener route=default served_by=self_hosted latency_ms=129 fallback=None tokens=203/2
+[…694xg] 22:45:44,792 INFO gateway request 0a1b7451… client=injection-screener route=pin:classification:TS served_by=self_hosted latency_ms=121 fallback=None
+[…694xg] 22:45:48,995 INFO gateway request c467e658… client=rag-platform route=default served_by=self_hosted latency_ms=529 fallback=None tokens=107/9
+[…694xg] 22:45:52,213 INFO gateway request e3386f67… client=rag-platform route=pin:classification:TS served_by=self_hosted latency_ms=3122 fallback=None
+```
+
+- **The self-hosted screener got all three cases right under both labels**,
+  including the hard one (a report *about* injection is SAFE): the same
+  result Claude gave in the multi-agent project's incident #4. Three cases
+  are not a measurement; Phase 5's eval gate is where Qwen and Claude get
+  compared on a real set.
+- **RAG answers are grounded and cited**, and the TS context was pinned:
+  the answer used both passages and cited each.
 
 ## 6. Teardown
 
 ```
-<destroy run, make running>
+✓ apply-or-destroy (manual only) in 20m51s
+  ✓ Remove Karpenter nodes and add-ons
+  ✓ destroy
+  ✓ Verify nothing is left billing
+✓ Run terraform (47441525726) completed with 'success'
+
+$ make running-all
+ok ap-south-1
+…                (all 17 enabled regions: ok)
+ok us-west-2
+
+Verified: nothing left billing in any enabled region.
 ```
+
+(The first `make running-all` exited 2, "could not verify": the SSO
+session had expired after four hours. A correct refusal, but the
+`--all-regions` mode now prints the login hint too.)
 
 ## Cost of this phase
 
+Estimate; Cost Explorer has the real figures a day later.
+
 | Item | Window (UTC) | Hours | Rate | Est. cost |
 |---|---|---|---|---|
-| Cluster | | | ~$0.23/h | |
-| GPU node | | | | |
-| Claude API | | | | |
+| Cluster (control plane, 2 × t3.medium, NAT) | 19:33–23:15 | ~3.7 | ~$0.23/h | ~$0.85 |
+| GPU nodes (g6.xlarge and one g5.xlarge; up and down between runs) | ~20:25–23:00 | ~2.3 | $0.81–1.01/h | ~$2.00 |
+| Claude API (213 fallback and oversized answers, Haiku 5.5) | | | | ~$0.02 |
+| **Total** | | | | **~$2.90** |
+
+vLLM cold-started at least six times (556, 407, 438, 384, 182, 171 s;
+the second fault run's wasn't captured): between
+scripts, KEDA's cooldown took it to zero and Karpenter sometimes removed
+the node. The last two were fast because the GPU node and its cached image
+were still there.
+
+## Phase 4 result
+
+**Gate passed on 2026-12-04.** (1) Deleting the vLLM pod mid-load caused
+zero client-visible errors: 29% of requests during the run went to Claude,
+all during the 4-minute outage, and no `classification:TS` request left the
+cluster; the pinned client waited out the outage instead. (2) The policy
+held on EKS: TS pinned, 403 for TS-to-API, 413 for TS too big, 429 with
+`Retry-After`, 422 for a request that can never fit. (3) One replica
+showed no knee up to 96 concurrent requests, so KEDA's target went from
+4 to 24 on a latency budget, and the cost model was corrected: the GPU
+breaks even with Claude Haiku at ~30 concurrent requests. (4) Both
+portfolio clients made real requests, routed by their data's
+classification. Two incidents (#12, #13) and their fixes, plus two found
+in the client repos (RAG #8, multi-agent #15).

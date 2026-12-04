@@ -380,6 +380,59 @@ caught by this script, which checks what this project could leak; the
 monthly bill by service (`aws ce get-cost-and-usage ... --group-by
 SERVICE`) is the check that catches everything.
 
+## 12. A missing Claude key reached the client as its own 401
+
+First Phase 4 policy run on EKS (2026-12-04): 6 of 7 checks passed. The
+one that needed Claude (an unclassified request too big for the
+self-hosted context) came back **401**. The cluster's `gateway-secrets`
+had no working `ANTHROPIC_API_KEY`: it wasn't set in the terminal when
+`deploy-gateway.sh` created the secret on the fresh cluster. Setting it
+and redeploying gave 7/7.
+
+The key was a setup slip; the 401 was a gateway bug. The router passed
+the first backend's 4xx through to the client so that a genuinely bad
+request (a 400) isn't disguised as a gateway failure (incident #2). But
+a 401 or 403 from a backend means the *gateway's* credentials failed,
+and the client, whose JWT was fine, was told it wasn't authenticated.
+Now only statuses that describe the request (400, 413, 422) pass
+through; 401, 403, 404 (a misconfigured model name) and 429 (the
+backend's rate limit, not the client's quota) become 502. Tested for
+each.
+
+`deploy-gateway.sh` now refuses to deploy without a key that starts
+`sk-ant-` (from the shell or already in the cluster), and says how to
+set it; `NO_FALLBACK_KEY=1` deploys without one on purpose. It can't
+tell a revoked key from a good one; the first fallback still can.
+
+## 13. Four ways the Phase 4 scripts failed on their first real run
+
+None of these changed a result; all of them cost time in the AWS
+session, and three hid evidence.
+
+1. **macOS bash 3.2.** `phase4-fault.sh` died just before deleting the
+   vLLM pod: `FORCE[@]: unbound variable`. An empty array is "unbound"
+   under `set -u` in bash before 4.4, which is what macOS ships; the
+   scripts were tested with Linux's bash 5. Now
+   `${A[@]+"${A[@]}"}`, checked on the Mac's `/bin/bash`.
+   `destroy-demo.sh` had the same latent bug when run by hand.
+2. **The API server can't reach pods on port 8000.** Counters were read
+   through the API server's pod proxy, which on EKS can only reach nodes
+   on a few ports: `dial tcp …:8000: connect: connection timed out`,
+   after minutes per pod, and empty output (errors were discarded). Now
+   read inside each pod with `kubectl exec`; `watch.sh` the same.
+3. **`kubectl logs -l` keeps 10 lines per pod**, and the slow counter
+   reads pushed requests outside a 5-minute `--since`. Now `--tail=-1`.
+4. **Two clocks.** The fixed `--since-time` still returned nothing: the
+   script took the timestamp from the Mac, which was ~40 s ahead of the
+   nodes, so every gateway line looked older than the window. Now the
+   window is measured in elapsed seconds (`--since=<n>s`), which the
+   cluster applies with its own clock.
+
+The general lesson is the same as incident #6's: a step that prints
+nothing when it fails looks exactly like a step with nothing to report.
+`2>/dev/null` came out of the evidence-gathering paths, and each now
+says when it couldn't read something.
+
 ## After all fixes: a genuine, verified end-to-end pass
 
 ```

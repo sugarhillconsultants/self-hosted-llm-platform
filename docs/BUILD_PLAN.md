@@ -127,10 +127,12 @@ scale-down takes, stage by stage (Phase 2 measured 9 m 21 s, unexplained).
   replicas in Valkey (`k8s/redis`); fail open if it's down.
 - **Cost metering** (ADR 0006): `cost_usd` in every response and
   `gateway_cost_usd_total{backend,client}`; API list price for Claude, an
-  effective per-token GPU rate for self-hosted. Finding before any AWS run:
-  at these prices the L4 costs ~6× more per output token than the fallback.
+  effective per-token GPU rate for self-hosted. The first estimate (~6× the
+  fallback per token) was priced at 4 concurrent requests; the capacity test
+  showed the GPU breaks even with Claude Haiku at ~30 and is 2.4× cheaper
+  at 96 (ADR 0006, revised).
 - **Capacity test** (`scripts/phase4-capacity.sh`): one replica, no
-  fallback, concurrency 1 → 24; output tokens/s and p95 per step. Sets
+  fallback, concurrency 1 → 24, extended to 96 when no knee appeared; output tokens/s and p95 per step. Sets
   KEDA's per-replica target (Phase 3 used 4, and one L4 handled 8 flat) and
   the self-hosted price.
 - **Portfolio clients**, as patches to their own repos:
@@ -142,6 +144,8 @@ scale-down takes, stage by stage (Phase 2 measured 9 m 21 s, unexplained).
 - Moved out: serving a LoRA adapter. The fine-tuning pipeline's adapter is
   for a DistilBERT classifier; vLLM can only serve adapters trained on the
   model it serves. A Qwen2.5-7B QLoRA run is in "What I'd add next".
+
+**Status: passed 2026-12-04** ([evidence](evidence/phase-4.md)).
 
 **Gate:** (1) a fault-injection run (`scripts/phase4-fault.sh`: delete the
 vLLM pod mid-load) shows zero client-visible errors, the fallback share from

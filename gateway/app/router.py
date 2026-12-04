@@ -26,6 +26,13 @@ class RoutedCompletion:
     total_s: float | None = None
 
 
+# Backend statuses that mean the client's request itself was bad, and are
+# passed through as-is. Everything else (401/403: the gateway's credentials;
+# 404: a misconfigured model name; 429: the backend's rate limit, not the
+# client's quota) is the gateway's problem: 502.
+CLIENT_FAULT_STATUSES = frozenset({400, 413, 422})
+
+
 class AllBackendsFailed(Exception):
     def __init__(self, errors: list[tuple[str, ProviderError]]):
         self.errors = errors
@@ -38,8 +45,11 @@ class AllBackendsFailed(Exception):
         # A 400 from the fallback, after the primary failed for its own reasons,
         # means the gateway built a request that backend rejects: a gateway
         # fault, so 502 (incident #2 surfaced as a misleading 400).
+        # And only codes that describe the REQUEST: 401/403 from a backend
+        # mean the gateway's own credentials failed (Phase 4: a missing
+        # Claude key reached the client as 401, read as "your token is bad").
         first = self.errors[0][1]
-        if not first.retryable and first.status and 400 <= first.status < 500:
+        if not first.retryable and first.status in CLIENT_FAULT_STATUSES:
             return first.status
         return 502
 
