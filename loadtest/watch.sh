@@ -14,11 +14,13 @@ while :; do
   now=$(date +%s)
   # Summed over every gateway pod, as KEDA does (aggregateFromKubeServiceEndpoints).
   # Through the port-forward ($GW) only one pod answers: with 2 replicas
-  # (Phase 4) that would record about half the demand. If no pod answers, the
-  # fields stay blank, which report.py skips.
+  # (Phase 4) that would record about half the demand. Read inside each pod
+  # with kubectl exec (the API server can't reach pod port 8000 on EKS). If no
+  # pod answers, the fields stay blank, which report.py skips.
   s=$(for pod in $(kubectl -n $NS get pods -l app=gateway --field-selector=status.phase=Running \
           -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
-        kubectl get --raw "/api/v1/namespaces/$NS/pods/$pod:8000/proxy/scaling" --request-timeout=3s 2>/dev/null
+        kubectl -n $NS exec "$pod" --request-timeout=5s -- python -c \
+          "import urllib.request as u; print(u.urlopen('http://localhost:8000/scaling', timeout=2).read().decode())" 2>/dev/null
       done | jq -s 'if length == 0 then {} else
           {self_hosted_demand: (map(.self_hosted_demand) | add), wanting_now: (map(.wanting_now) | add),
            self_hosted_inflight: (map(.self_hosted_inflight) | add), fallbacks_recent: (map(.fallbacks_recent) | add)}

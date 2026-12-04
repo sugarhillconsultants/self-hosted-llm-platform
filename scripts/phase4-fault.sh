@@ -13,6 +13,8 @@
 # grace, the harder case), and load runs 12 more minutes, past the
 # replacement's ~7 min cold start. Gateway counters are snapshotted before
 # and after, summed across gateway pods.
+# Runs under macOS's bash 3.2: an empty array is "unbound" there under
+# set -u, so it's expanded as ${A[@]+"${A[@]}"} (Linux bash 4.4+ doesn't care).
 # shellcheck source-path=SCRIPTDIR source=_phase4.sh
 source "$(dirname "$0")/_phase4.sh"
 FORCE=()
@@ -36,8 +38,8 @@ LOAD_TS=$!
 sleep 120
 OLD=$(kubectl -n "$NS" get pods -l app=vllm -o jsonpath='{.items[0].metadata.name}')
 KILLED_AT=$(date -u +%s)
-echo "== $(date -u +%H:%M:%SZ) deleting $OLD ${FORCE[*]:-}"
-kubectl -n "$NS" delete pod "$OLD" --wait=false "${FORCE[@]}"
+echo "== $(date -u +%H:%M:%SZ) deleting $OLD ${FORCE[*]+${FORCE[*]}}"
+kubectl -n "$NS" delete pod "$OLD" --wait=false ${FORCE[@]+"${FORCE[@]}"}
 
 READY_AT=""
 while kill -0 "$LOAD" 2>/dev/null; do
@@ -53,7 +55,7 @@ wait "$LOAD_TS"
 metrics_snapshot "$RUN-metrics-after.txt"
 
 {
-  echo "== Fault injection: deleted $OLD at $(date -u -d "@$KILLED_AT" +%H:%M:%SZ 2>/dev/null || date -u -r "$KILLED_AT" +%H:%M:%SZ)${FORCE[*]:+ (forced)}"
+  echo "== Fault injection: deleted $OLD at $(date -u -d "@$KILLED_AT" +%H:%M:%SZ 2>/dev/null || date -u -r "$KILLED_AT" +%H:%M:%SZ)${FORCE[*]+ (forced)}"
   echo "   replacement Ready after: ${READY_AT:+$((READY_AT - KILLED_AT)) s}${READY_AT:-not within the run}"
   # Same GPU node after the old pod's grace period, or a second node from
   # Karpenter (the NodePool allows 2 GPUs): record which.

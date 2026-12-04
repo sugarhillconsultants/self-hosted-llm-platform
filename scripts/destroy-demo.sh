@@ -56,12 +56,12 @@ NODE_GROUP='module.eks.module.eks_managed_node_group["system"].aws_eks_node_grou
 
 tf_init
 echo "== 1/3 Destroying the system node group (instances only)"
-terraform -chdir="$DEMO_DIR" destroy -input=false -no-color "${AUTO[@]}" -target="$NODE_GROUP"
+terraform -chdir="$DEMO_DIR" destroy -input=false -no-color ${AUTO[@]+"${AUTO[@]}"} -target="$NODE_GROUP"
 echo "== 2/3 Removing leaked VPC CNI network interfaces"
 cleanup_cni_enis
 echo "== 3/3 Destroying everything else"
-if ! terraform -chdir="$DEMO_DIR" destroy -input=false -no-color "${AUTO[@]}"; then
+if ! terraform -chdir="$DEMO_DIR" destroy -input=false -no-color ${AUTO[@]+"${AUTO[@]}"}; then
   echo "== Destroy failed; removing leaked interfaces again and retrying once"
   cleanup_cni_enis
-  terraform -chdir="$DEMO_DIR" destroy -input=false -no-color "${AUTO[@]}"
+  terraform -chdir="$DEMO_DIR" destroy -input=false -no-color ${AUTO[@]+"${AUTO[@]}"}
 fi

@@ -64,7 +64,7 @@ SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
   echo
   echo "== Gateway log lines from both clients (all gateway pods)"
-  kubectl -n "$NS" logs -l app=gateway --since-time="$SINCE" --prefix 2>/dev/null \
+  kubectl -n "$NS" logs -l app=gateway --since-time="$SINCE" --tail=-1 --prefix \
     | grep -E 'client=(rag-platform|injection-screener)' | cut -c1-260
 } 2>&1 | tee "$OUT"
 echo
