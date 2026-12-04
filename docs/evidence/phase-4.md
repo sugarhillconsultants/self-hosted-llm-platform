@@ -26,12 +26,17 @@ aws eks update-kubeconfig --region us-east-1 --name self-hosted-llm-platform-dem
 ./scripts/phase4-policy.sh              # warms vLLM (~7 min), then <1 min of requests
 ./scripts/phase4-fault.sh               # ~14 min: pod deleted at +120 s
 ./scripts/phase4-capacity.sh            # ~14 min: concurrency 1 -> 24
+./scripts/phase4-clients.sh ../enterprise-rag-platform ../multi-agent-security-platform   # ~2 min
 
 gh workflow run terraform.yml -f action=destroy   # approve; separately
-gh run watch && make running
+gh run watch && make running-all
 ```
 
-Run the three scripts back to back: vLLM stays warm between them (each
+`phase4-clients.sh` needs both client repos cloned next to this one with
+their gateway patches applied, and the RAG service's light web deps in
+`.venv`; it prints the `pip install` line if they're missing.
+
+Run the four scripts back to back: vLLM stays warm between them (each
 pauses KEDA at one replica and hands it back at the end), so only the first
 pays the cold start. Expected cost (estimate): cluster ~1.5 h (~$0.35), one
 `g6.xlarge` ~0.9 h (~$0.75), Claude fallback during the fault test (a few
@@ -97,8 +102,24 @@ Knee: <concurrency>. KEDA target changed from 4 to <n> in
 ## 5. Portfolio clients
 
 ```
-<gateway log lines with client=rag-platform and client=injection-screener>
+<phase4-clients.sh output: screener verdicts per label, the two /ask results, gateway log lines>
 ```
+
+Before AWS, both clients ran against two local gateway processes (real
+Redis, fake vLLM and fake Claude API):
+- RAG `/ask` with unclassified context: `classification=U`, served by
+  self-hosted, `route=default`; with a TS chunk in the context:
+  `classification=TS`, `route=pin:classification:TS`; 0 calls to the fake
+  Claude API.
+- Injection screener, 3 documents × U/TS: each request tagged with its
+  label, every TS one `pin:classification:TS`. With the fake vLLM killed,
+  the U document fell back to the fake Claude API (1 call) and the TS one
+  waited out the wait window (~55 s with the local 60 s setting), got 502,
+  and was excluded: fail closed, nothing classified sent out.
+- Found on the way, in the client repos: the injection screener had been
+  sending authorized S/TS documents to the Claude API to screen them
+  (multi-agent incident #15), and the RAG service's unpinned FastAPI
+  would have broken its Space on the next rebuild (RAG incident #8).
 
 ## 6. Teardown
 

@@ -345,6 +345,41 @@ real answer, and it worked.
 
 ---
 
+## 11. The cost check said "nothing billable" over a stopped instance's disk
+
+Before starting Phase 4's AWS session, a check of the whole account
+(2026-12-04) found one EC2 instance and one EBS volume in us-east-1 that
+`make running` had never mentioned: a stopped `t3.large` named Datahub,
+launched in December 2025 for something unrelated to this project, with a
+50 GB gp3 disk. Cost Explorer showed the disk at $0.13 a day under
+"EC2 - Other", about $4 a month and roughly $45 over the year it had been
+stopped, too small to trip the $50 budget alerts.
+
+`whats-running.sh` had looked for *running* instances and *unattached*
+volumes. A stopped instance is neither, and its disk is attached, so every
+`make running` since Phase 1 printed "Verified: nothing billable by the hour"
+while it billed. Incident #6 fixed the case where the script couldn't look;
+this was a script that looked in the wrong places. The name said "by the
+hour", which was literally true, but that's not the question anyone runs it
+to answer.
+
+Fixed: instances in any state but terminated count, as does every volume,
+attached or not, and every Elastic IP (public IPv4 addresses bill hourly
+even when attached). Snapshots are listed but don't fail the check, because
+they're usually kept on purpose. `--all-regions` runs the same checks in
+every enabled region and prints only the regions with something in them.
+All three paths (clean apart from a snapshot, a stopped instance,
+`--all-regions` with one dirty region) were exercised against a stubbed
+`aws` command. The Datahub disk was snapshotted, then the instance was
+terminated, and the disk went with it.
+
+The same account review also found an orphaned WAF Classic web ACL (about
+$6 a month, protecting nothing) and an EKS log group with no retention,
+both from earlier projects and both removed. Neither would have been
+caught by this script, which checks what this project could leak; the
+monthly bill by service (`aws ce get-cost-and-usage ... --group-by
+SERVICE`) is the check that catches everything.
+
 ## After all fixes: a genuine, verified end-to-end pass
 
 ```
