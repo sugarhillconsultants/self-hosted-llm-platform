@@ -60,6 +60,10 @@ is at roughly 30 concurrent requests**; at 96 the L4 is 2.4× cheaper.
   times the API per token. Busy, it costs less. Data residency (ADR 0013)
   is a reason to self-host at any load; cost is a reason only above
   ~30 concurrent requests per GPU.
+- None of these figures include data movement, which before ADR 0015 cost
+  more than the GPU: each cold start pulled ~25 GB through the NAT gateway
+  (incident #14). With the weights and image in S3 and ECR, a cold start's
+  network cost should be cents; `scripts/nat-bytes.sh` checks it.
 - The per-request rate is now priced at KEDA's target load (24), so it
   understates cost when the GPU is underused. Phase 7's cost report
   divides real GPU-hours (Cost Explorer, `Project` tag) by tokens served,

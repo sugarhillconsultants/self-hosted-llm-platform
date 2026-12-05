@@ -229,8 +229,26 @@ the cluster) and ~$0.80/h for an On-Demand `g6.xlarge`.
 
 The passing run itself (GPU from 21:51:29 to 22:09:00) used about 18 minutes
 of GPU, roughly $0.23. Everything else was the cost of finding incidents
-#7, #8, #9 and #9b. To do: replace the estimate with Cost Explorer
-(`Project = self-hosted-llm-platform`) once billing data lands.
+#7, #8, #9 and #9b.
+
+### Actual cost (Cost Explorer, added 2026-12-05)
+
+**The estimate missed the largest item.** Cost Explorer for 2026-11-24
+(UTC), "EC2 - Other" by usage type, after removing $0.133 a day of EBS that
+belongs to another project (incident #11):
+
+| Usage type | Amount | Cost |
+|---|---|---|
+| `NatGateway-Bytes` | 48.1 GB | $2.17 |
+| `NatGateway-Hours` | 7 h | $0.32 |
+| `DataTransfer-Regional-Bytes` (cross-zone) | 28.4 GB | $0.28 |
+| this project's EBS | | $0.03 |
+| **"EC2 - Other", this project** | | **$2.79** |
+
+That alone is more than the whole estimate: the model and the vLLM image
+came through the NAT gateway on every cold start and new node (incident
+#14). Compute and EKS are only available for November 20–30 as a whole
+(Phases 1–3: $2.45 and $0.76).
 
 ## Phase 2 result
 

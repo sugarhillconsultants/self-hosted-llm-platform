@@ -294,8 +294,25 @@ On-Demand `g6.xlarge`, $0.978/h `g6.2xlarge`. Window edges are approximate.
 | **Total AWS** | | **~4.5** | **~1.55** | **~$2.40** |
 
 Plus Claude API usage for about 2,100 short fallback answers (1,586 in run 1,
-499 in run 2; `max_tokens` 128): read from the Console's usage page. To do:
-replace the estimate with Cost Explorer (`Project = self-hosted-llm-platform`).
+499 in run 2; `max_tokens` 128): read from the Console's usage page.
+
+### Actual cost (Cost Explorer, added 2026-12-05)
+
+Cost Explorer, "EC2 - Other" by usage type, after removing $0.133 a day of
+EBS that belongs to another project (incident #11):
+
+| Day (UTC) | Session | NAT data | Cross-zone | NAT hours | EBS | Total |
+|---|---|---|---|---|---|---|
+| 2026-11-25 | Run 1 (no GPU capacity) | — | — | $0.18 | $0.01 | **$0.19** |
+| 2026-11-26 | Runs 2 and 3 | 69.6 GB, $3.13 | 40.9 GB, $0.41 | $0.18 | $0.04 | **$3.76** |
+
+$3.95 of network charges against a $2.40 estimate for the whole phase: two
+GPU nodes and two cold starts, each pulling the image and the model through
+the NAT gateway (incident #14). Cross-zone traffic was lower than in Phase 4
+(0.6× the NAT bytes, against 2.2×) because these GPUs landed in us-east-1a.
+Compute and EKS are only available for November 20–30 as a whole (Phases
+1–3: $2.45 and $0.76). **Phases 1–3 together: $10.18 actual against $4.70
+estimated.**
 
 ## Phase 3 result
 

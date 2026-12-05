@@ -36,13 +36,57 @@ spec:
           operator: Exists
           effect: NoSchedule
       terminationGracePeriodSeconds: 30
+      # Pod Identity: lets the init container read the weights from S3.
+      serviceAccountName: vllm
+      initContainers:
+        # Copies the pinned weights from S3 into a cache on the node's disk.
+        # Incident #14: downloading them from Hugging Face on every cold start
+        # went through the NAT gateway and cost more than the GPU. S3 is
+        # reached through the VPC's free gateway endpoint, and a pod started
+        # again on the same node finds them already there: `sync` copies only
+        # what's missing. The bucket name comes from the account ID, as in
+        # infra/terraform/bootstrap.
+        - name: fetch-model
+          # Mirrored from public.ecr.aws/aws-cli/aws-cli (see the vllm container).
+          image: mirror.invalid/self-hosted-llm-platform/mirror/aws-cli:2.43.1
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              account=$(aws sts get-caller-identity --query Account --output text)
+              src="s3://self-hosted-llm-platform-models-$account/hf/$MODEL/$MODEL_REVISION/"
+              dst="/models/hf/$MODEL/$MODEL_REVISION"
+              printf '[default]\ns3 =\n  max_concurrent_requests = 16\n  multipart_chunksize = 16MB\n' > /tmp/aws-config
+              export AWS_CONFIG_FILE=/tmp/aws-config
+              mkdir -p "$dst"
+              start=$(date +%s)
+              aws s3 sync "$src" "$dst" --only-show-errors --no-progress
+              if [ ! -s "$dst/config.json" ]; then
+                echo "No model at $src: run the mirror workflow (.github/workflows/mirror.yml)" >&2
+                exit 1
+              fi
+              echo "Model ready in $dst: $(du -sh "$dst" | cut -f1), $(( $(date +%s) - start )) s"
+          envFrom:
+            - configMapRef:
+                name: vllm-model
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - name: models
+              mountPath: /models
       containers:
         - name: vllm
-          image: vllm/vllm-openai:v0.34.0   # CUDA 13.0 build; needs driver >= 580
+          # Mirrored from docker.io/vllm/vllm-openai:v0.34.0 (CUDA 13.0 build;
+          # needs driver >= 580). "mirror.invalid" stands for this account's
+          # ECR registry: scripts/_vllm.sh fills it in when applying, so the
+          # manifest holds no account ID. Applied as is, the pull fails at once
+          # rather than quietly pulling ~10 GB through the NAT gateway.
+          image: mirror.invalid/self-hosted-llm-platform/mirror/vllm-openai:v0.34.0
           command: ["vllm", "serve"]
           args:
-            - $(MODEL)
-            - --revision=$(MODEL_REVISION)
+            # The local copy the init container made, not a Hugging Face name.
+            - /models/hf/$(MODEL)/$(MODEL_REVISION)
             - --served-model-name=$(SERVED_MODEL_NAME)
             - --host=0.0.0.0
             - --port=8000
@@ -54,12 +98,14 @@ spec:
             - configMapRef:
                 name: vllm-model
           env:
+            # Never reach Hugging Face: everything is in the local copy, and a
+            # silent fallback to downloading is exactly what incident #14 was.
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
             - name: HF_HOME
-              value: /models
-            # Only needed for gated models; Qwen2.5 isn't gated.
-            - name: HF_TOKEN
-              valueFrom:
-                secretKeyRef: {name: hf-token, key: token, optional: true}
+              value: /tmp/hf
           ports:
             - name: http
               containerPort: 8000
@@ -71,8 +117,8 @@ spec:
             limits:
               nvidia.com/gpu: 1
           # /health is 200 only once the model is loaded. Cold start =
-          # node launch + ~10 GB image pull + ~15 GB model download + load,
-          # so allow up to 25 minutes before giving up.
+          # node launch + ~10 GB image pull from ECR + ~15 GB copy from S3
+          # (both through the S3 endpoint) + load; allow up to 25 minutes.
           startupProbe:
             httpGet: {path: /health, port: http}
             periodSeconds: 10
@@ -90,11 +136,13 @@ spec:
             - name: shm
               mountPath: /dev/shm
       volumes:
-        # On the node's root volume; gone with the node (cold-start cost is
-        # measured in Phase 3).
+        # A cache on the node's root volume (150 GiB, k8s/karpenter), kept
+        # across pod restarts on the same node and gone with the node. Was an
+        # emptyDir, which re-downloaded the model whenever the pod was replaced.
         - name: models
-          emptyDir:
-            sizeLimit: 60Gi
+          hostPath:
+            path: /var/lib/llm-models
+            type: DirectoryOrCreate
         - name: shm
           emptyDir:
             medium: Memory

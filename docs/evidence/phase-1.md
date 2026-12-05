@@ -148,8 +148,21 @@ its destroy finishes.
 | Bootstrap (budget, S3, IAM) | ongoing | n/a | ~$0 |
 | **Total** | | **1.29** | **~$0.30** |
 
-To do: replace the estimate with the actual figure from Cost Explorer
-(filter `Project = self-hosted-llm-platform`) once billing data lands.
+### Actual cost (Cost Explorer, added 2026-12-05)
+
+Cost Explorer for 2026-11-23 (UTC), "EC2 - Other" by usage type, after
+removing $0.133 a day of EBS that belongs to another project (incident #11):
+
+| Usage type | Amount | Cost |
+|---|---|---|
+| `NatGateway-Hours` | 2 h | $0.09 |
+| `NatGateway-Bytes` | 1.4 GB | $0.06 |
+| this project's EBS | | $0.00 |
+| **"EC2 - Other", this project** | | **$0.16** |
+
+Compute and EKS are only available for November 20–30 as a whole (Phases
+1–3: $2.45 and $0.76). With no GPU in this phase, the estimate held up;
+incident #14 is about the GPU phases.
 
 ## Phase 1 result
 

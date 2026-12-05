@@ -11,6 +11,8 @@
 # Results land in loadtest/results/<timestamp>-*.{csv,txt}.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source-path=SCRIPTDIR source=_vllm.sh
+source "$ROOT/scripts/_vllm.sh"
 NS=llm
 PROFILE="60:0,600:4,480:8,900:0"
 [[ "${1:-}" == "--profile" ]] && PROFILE="${2:?profile}"
@@ -26,7 +28,7 @@ kubectl -n "$NS" rollout status deploy/gateway --timeout=10s >/dev/null 2>&1 \
   || { echo "Gateway not running: ./scripts/deploy-gateway.sh"; exit 1; }
 
 echo "== vLLM under KEDA (starts at 0 replicas)"
-kubectl apply -k "$ROOT/k8s/overlays/vllm-autoscaled" >/dev/null
+apply_vllm "$ROOT/k8s/overlays/vllm-autoscaled" || exit 1
 for _ in $(seq 1 30); do
   [[ "$(kubectl -n $NS get deploy vllm -o jsonpath='{.spec.replicas}')" == "0" ]] \
     && [[ -z "$(kubectl get nodeclaims -l karpenter.sh/nodepool=gpu -o name)" ]] && break

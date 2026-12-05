@@ -18,3 +18,11 @@ output "trusted_subjects" {
   description = "The exact OIDC subjects each role accepts."
   value       = module.github_oidc.trusted_subjects
 }
+
+output "models_bucket" {
+  value = aws_s3_bucket.models.bucket
+}
+
+output "mirror_repository_urls" {
+  value = { for name, repo in module.ecr_mirror : name => repo.repository_url }
+}

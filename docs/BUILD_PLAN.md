@@ -155,6 +155,16 @@ request reaching Claude; (2) `scripts/phase4-policy.sh` shows the pin, the
 knee, and KEDA's target changed to match; (4) at least one real request
 from each portfolio client in the gateway's logs.
 
+## Between Phases 4 and 5 — the model and image without the NAT gateway
+
+Cost Explorer showed the GPU phases' largest cost was data through the NAT
+gateway and across zones, not compute (incident #14). ADR 0015 moves the
+weights to S3 and the image to ECR, reached through a free S3 endpoint, with
+a cache on the node. **Gate:** one cold start from zero on the new path, with
+`scripts/nat-bytes.sh` showing under 1 GB through the NAT for the session,
+and Cost Explorer showing no `DataTransfer-Regional-Bytes` beyond cents the
+next day ([evidence](evidence/nat-fix.md)).
+
 ## Phase 5 — Eval gate in CI
 
 **Goal:** a prompt or model change cannot merge if it makes answers worse.

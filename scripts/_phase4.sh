@@ -7,6 +7,8 @@ PY=${PYTHON:-python}
 URL=http://localhost:18080
 # shellcheck disable=SC2034  # used by the scripts that source this
 RUN="$ROOT/loadtest/results/$(date -u +%Y%m%dT%H%M%SZ)"
+# shellcheck source-path=SCRIPTDIR source=_vllm.sh
+source "$ROOT/scripts/_vllm.sh"
 mkdir -p "$ROOT/loadtest/results"
 
 preflight() {
@@ -22,7 +24,7 @@ preflight() {
 # (autoscaling.keda.sh/paused-replicas), so a test can't be undone by a
 # scale-down, and a deleted pod is replaced by the Deployment, not by KEDA.
 vllm_warm() {
-  kubectl apply -k "$ROOT/k8s/overlays/vllm-autoscaled" >/dev/null
+  apply_vllm "$ROOT/k8s/overlays/vllm-autoscaled" || exit 1
   kubectl -n "$NS" annotate scaledobject vllm autoscaling.keda.sh/paused-replicas=1 --overwrite >/dev/null
   echo "== Waiting for one Ready vLLM replica (from zero: ~7 min)"
   local t0=$SECONDS

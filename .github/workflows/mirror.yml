@@ -1,0 +1,127 @@
+name: mirror
+
+# Copies what vLLM needs into AWS once, so GPU nodes never fetch it through
+# the demo VPC's NAT gateway (incident #14, ADR 0015):
+#   - the images the vLLM pod runs (vLLM, and the AWS CLI for its init
+#     container), public registries -> this account's ECR, registry to registry
+#   - the pinned model weights, Hugging Face -> the models bucket in S3
+# Both run on GitHub's runner: the bytes enter AWS as free inbound transfer.
+# Needs bootstrap applied (the bucket and the ECR repository live there).
+# Run it after changing the vLLM image tag or the pinned model revision; a
+# rerun skips what is already there.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  PROJECT: self-hosted-llm-platform
+  CRANE_VERSION: v0.22.1
+  CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+
+jobs:
+  mirror:
+    name: mirror vLLM image and model weights (manual only)
+    runs-on: ubuntu-latest
+    # Same environment as apply/destroy: the apply role trusts only it, and
+    # its required reviewer approves each run.
+    environment: aws-demo
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Read what to mirror from the manifests
+        id: what
+        run: |
+          images=$(grep -oE 'mirror\.invalid/[^[:space:]"]+' k8s/vllm/deployment.yaml | sort -u | sed 's#^mirror\.invalid/##' | tr '\n' ' ')
+          model=$(grep -oE 'MODEL=[^[:space:]]+' k8s/vllm/kustomization.yaml | head -1 | cut -d= -f2)
+          rev=$(grep -oE 'MODEL_REVISION=[^[:space:]]+' k8s/vllm/kustomization.yaml | head -1 | cut -d= -f2)
+          [[ -n "$images" && "$rev" =~ ^[0-9a-f]{40}$ ]] || { echo "Could not read the images or the pinned revision"; exit 1; }
+          account=$(aws sts get-caller-identity --query Account --output text)
+          {
+            echo "registry=$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+            echo "images=$images"
+            echo "model=$model"
+            echo "rev=$rev"
+            echo "bucket=$PROJECT-models-$account"
+          } >> "$GITHUB_OUTPUT"
+          echo "Images: $images"
+          echo "Model: $model@$rev -> s3://$PROJECT-models-<account>/hf/"
+
+      - name: Check bootstrap has created the bucket and the repository
+        run: |
+          aws s3api head-bucket --bucket "${{ steps.what.outputs.bucket }}" \
+            || { echo "No models bucket: apply infra/terraform/bootstrap first"; exit 1; }
+          for image in ${{ steps.what.outputs.images }}; do
+            aws ecr describe-repositories --repository-names "${image%:*}" >/dev/null \
+              || { echo "No ECR repository ${image%:*}: apply infra/terraform/bootstrap first"; exit 1; }
+          done
+
+      - name: "Images: public registries -> ECR"
+        env:
+          REGISTRY: ${{ steps.what.outputs.registry }}
+          IMAGES: ${{ steps.what.outputs.images }}
+        run: |
+          # Where each mirror repository's image comes from.
+          upstream() {
+            case "$1" in
+              */mirror/vllm-openai) echo docker.io/vllm/vllm-openai ;;
+              */mirror/aws-cli) echo public.ecr.aws/aws-cli/aws-cli ;;
+              *) echo "No upstream known for $1: add it to this case statement" >&2; return 1 ;;
+            esac
+          }
+          curl -sSfL -o crane.tgz \
+            "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz"
+          echo "$CRANE_SHA256  crane.tgz" | sha256sum -c -
+          tar xzf crane.tgz crane
+          aws ecr get-login-password | ./crane auth login "$REGISTRY" -u AWS --password-stdin
+          for image in $IMAGES; do
+            repo=${image%:*}; tag=${image##*:}
+            if aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$tag" >/dev/null 2>&1; then
+              echo "$repo:$tag is already in ECR (tags are immutable): skipping"
+              continue
+            fi
+            src="$(upstream "$repo"):$tag"
+            echo "Copying $src -> $repo:$tag"
+            # Registry to registry: layers stream through, nothing is unpacked
+            # on the runner. linux/amd64 only: the nodes are x86.
+            ./crane copy --platform linux/amd64 "$src" "$REGISTRY/$repo:$tag"
+            aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$tag" \
+              --query 'imageDetails[0].{digest:imageDigest,bytes:imageSizeInBytes}' --output json
+          done
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: "Weights: Hugging Face -> S3"
+        run: |
+          pip install --quiet "huggingface_hub>=0.26,<3" "boto3>=1.35,<2"
+          df -h . | tail -1
+          python scripts/mirror_model.py "${{ steps.what.outputs.model }}" "${{ steps.what.outputs.rev }}" "${{ steps.what.outputs.bucket }}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Mirror"
+            echo "- Images: \`${{ steps.what.outputs.images }}\`"
+            echo "- Model: \`${{ steps.what.outputs.model }}@${{ steps.what.outputs.rev }}\`"
+            echo "- Bucket objects under hf/: $(aws s3 ls "s3://${{ steps.what.outputs.bucket }}/hf/" --recursive --summarize | tail -2 | tr '\n' ' ')"
+          } >> "$GITHUB_STEP_SUMMARY"

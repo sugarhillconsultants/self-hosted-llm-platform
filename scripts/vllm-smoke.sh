@@ -8,6 +8,8 @@
 # --keep skips step 3 and leaves the GPU node running (and billing).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source-path=SCRIPTDIR source=_vllm.sh
+source "$ROOT/scripts/_vllm.sh"
 NS=llm
 PORT=18000
 KEEP=0; [[ "${1:-}" == "--keep" ]] && KEEP=1
@@ -27,7 +29,7 @@ T0=$(date +%s)
 ts() { echo "[$(date -u +%H:%M:%SZ) +$(( $(date +%s) - T0 ))s] $*"; }
 
 ts "Deploying vLLM"
-kubectl apply -k "$ROOT/k8s/vllm" >/dev/null
+apply_vllm "$ROOT/k8s/vllm" || exit 1
 kubectl -n "$NS" scale deployment/vllm --replicas=1 >/dev/null
 
 seen_claim=0; seen_node=0; seen_sched=0; node=""
@@ -74,6 +76,8 @@ while :; do
 done
 
 echo
+echo "-- Model copy from S3 (init container):"
+kubectl -n "$NS" logs "$pod" -c fetch-model 2>/dev/null | tail -2 | sed 's/^/  /'
 echo "-- Image pull and container start (pod events):"
 kubectl -n "$NS" get events --field-selector "involvedObject.name=$pod" -o json \
   | jq -r '.items[] | select(.reason=="Pulled" or .reason=="Started") | "  \(.reason): \(.message)"'

@@ -3,6 +3,9 @@
 # ~$0.045/h + 2 x t3.medium ~$0.083/h, about $0.23/hour or $5.50/day if left on.
 # A GPU node adds roughly $0.30-0.90/h (g6.xlarge, Spot vs On-Demand) only
 # while vLLM is running; Karpenter removes it when nothing needs it.
+# Data through the NAT gateway is $0.045/GB on top, and was the largest cost
+# of the GPU phases until the weights and image moved to S3 and ECR behind the
+# free S3 endpoint below (incident #14, ADR 0015).
 
 data "aws_availability_zones" "available" {
   state = "available"
@@ -195,4 +198,76 @@ module "karpenter" {
 module "ecr_gateway" {
   source = "../../modules/ecr"
   name   = "${var.project}/gateway"
+}
+
+# --- Model weights and images without the NAT gateway (incident #14) -------------
+
+# S3 traffic from the private subnets goes straight to S3 instead of through
+# the NAT gateway. A gateway endpoint is free, and S3 traffic within the region
+# carries no cross-zone charge. That covers the model weights (the models
+# bucket) and image layers from ECR, which ECR serves from S3.
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = module.vpc.vpc_id
+  service_name      = "com.amazonaws.${var.region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = concat(module.vpc.private_route_table_ids, module.vpc.public_route_table_ids)
+
+  tags = {
+    Name = "${local.name}-s3"
+  }
+}
+
+locals {
+  # Created by bootstrap (it outlives this environment); the name is derived
+  # from the account the same way there.
+  models_bucket_arn = "arn:aws:s3:::${var.project}-models-${data.aws_caller_identity.current.account_id}"
+}
+
+# vLLM's init container reads the weights with this role, through EKS Pod
+# Identity (the agent add-on is installed above for Karpenter). Read-only,
+# and only under hf/.
+data "aws_iam_policy_document" "vllm_assume" {
+  statement {
+    actions = ["sts:AssumeRole", "sts:TagSession"]
+    principals {
+      type        = "Service"
+      identifiers = ["pods.eks.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "vllm" {
+  name               = "${local.name}-vllm"
+  assume_role_policy = data.aws_iam_policy_document.vllm_assume.json
+}
+
+data "aws_iam_policy_document" "vllm_models" {
+  statement {
+    sid       = "ListModelWeights"
+    actions   = ["s3:ListBucket"]
+    resources = [local.models_bucket_arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["hf/*"]
+    }
+  }
+  statement {
+    sid       = "ReadModelWeights"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.models_bucket_arn}/hf/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "vllm_models" {
+  name   = "read-model-weights"
+  role   = aws_iam_role.vllm.id
+  policy = data.aws_iam_policy_document.vllm_models.json
+}
+
+resource "aws_eks_pod_identity_association" "vllm" {
+  cluster_name    = module.eks.cluster_name
+  namespace       = "llm"
+  service_account = "vllm"
+  role_arn        = aws_iam_role.vllm.arn
 }

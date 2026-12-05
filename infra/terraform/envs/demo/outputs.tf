@@ -21,3 +21,7 @@ output "karpenter_queue_name" {
 output "karpenter_node_role_name" {
   value = module.karpenter.node_iam_role_name
 }
+
+output "vllm_role_arn" {
+  value = aws_iam_role.vllm.arn
+}
