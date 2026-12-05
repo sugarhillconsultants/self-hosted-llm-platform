@@ -4,7 +4,7 @@ Self-hosted open-weight LLM serving on AWS EKS (Terraform, vLLM, KEDA scale-to-z
 
 <!-- Badges: fill in once each claim is true, not before. -->
 ![Status](https://img.shields.io/badge/Status-Phases_0--4_verified-yellow?style=flat-square)
-![Incidents](https://img.shields.io/badge/Incidents-13_documented-orange?style=flat-square)
+![Incidents](https://img.shields.io/badge/Incidents-14_documented-orange?style=flat-square)
 ![EKS](https://img.shields.io/badge/AWS-EKS-FF9900?style=flat-square&logo=amazonaws&logoColor=white)
 ![Terraform](https://img.shields.io/badge/Terraform-IaC-7B42BC?style=flat-square&logo=terraform&logoColor=white)
 ![vLLM](https://img.shields.io/badge/vLLM-self--hosted-blue?style=flat-square)
@@ -73,14 +73,14 @@ Design decisions are recorded as ADRs in [`docs/decisions/`](docs/decisions/).
 
 | Path | What it does |
 |---|---|
-| `infra/terraform/bootstrap/` | $50/month budget alarm, S3 state bucket (native locking), GitHub OIDC provider, `plan` and `apply` roles. Applied once, by hand. |
-| `infra/terraform/envs/demo/` | VPC, EKS with 2 CPU nodes and access entries, ECR repo, Karpenter IAM and Spot-interruption queue. Created per session, destroyed after (~$0.23/hour, plus a GPU only while vLLM runs). |
+| `infra/terraform/bootstrap/` | $50/month budget alarm, S3 state bucket (native locking), GitHub OIDC provider, `plan` and `apply` roles, and what outlives each environment: the model-weights bucket and the vLLM image mirror in ECR (ADR 0015). Applied by hand. |
+| `infra/terraform/envs/demo/` | VPC with a free S3 gateway endpoint, EKS with 2 CPU nodes and access entries, ECR repo, Karpenter IAM and Spot-interruption queue, vLLM's read-only Pod Identity role for the weights. Created per session, destroyed after (~$0.23/hour, plus a GPU only while vLLM runs). |
 | `infra/terraform/modules/budget` | AWS Budget with actual and forecast alerts; the cost guardrail is infrastructure, not a promise |
 | `infra/terraform/modules/github-oidc` | OIDC provider + two roles, each trusted by exactly one kind of workflow run |
 | `infra/terraform/modules/ecr` | Image repository with immutable tags and a lifecycle policy |
 | `infra/terraform/modules/cluster-admins` | Who gets EKS cluster-admin besides the applier; pure logic with `terraform test` cases |
 | `infra/terraform/modules/iam-irsa` | Not used yet: pod-level IAM (gateway reads secrets; nothing else gets AWS access) |
-| `k8s/vllm/` | vLLM v0.34.0 serving Qwen2.5-7B-Instruct (weights pinned to a commit) on the GPU node; 25-minute startup probe for cold starts |
+| `k8s/vllm/` | vLLM v0.34.0 serving Qwen2.5-7B-Instruct (weights pinned to a commit) on the GPU node, from the image mirrored into ECR; an init container copies the weights from S3 into a cache on the node, and vLLM runs offline (incident #14) |
 | `k8s/karpenter/` | The `gpu` NodePool (g6 / NVIDIA L4, Spot first, max 1 GPU, removed when empty) and its EC2NodeClass |
 | `k8s/platform/` | Helm values for Karpenter and the NVIDIA device plugin |
 | `k8s/keda/` | KEDA ScaledObject: vLLM 0–2 replicas on gateway-reported demand (24 concurrent per replica, from the Phase 4 capacity test), 10-minute cooldown |
@@ -100,8 +100,8 @@ Design decisions are recorded as ADRs in [`docs/decisions/`](docs/decisions/).
 | `prompts/` | Versioned prompt templates; a change here triggers the eval gate |
 | `loadtest/` | `load.py` (staged closed-loop load, one CSV row per request), `watch.sh` (10-second recorder of demand, replicas, GPU nodes, CPU), `report.py` (scaling timeline, per-minute user view, CPU vs demand, scale-down stages), `policy_demo.py` and `fault_report.py` (Phase 4) |
 | `local/` | `kind-up.sh`, `kind-down.sh`, `smoke-test.sh`: the Phase 0 request path on a laptop, no GPU, no AWS bill |
-| `scripts/` | `up.sh` / `down.sh` (whole environment), `destroy-demo.sh` (staged destroy: cluster, leaked CNI interfaces, network), `k8s-platform.sh up/down` (Karpenter, device plugin, NodePool; removes GPU nodes before destroy), `vllm-smoke.sh` (Phase 2 gate), `deploy-gateway.sh` (gateway on EKS, `--policy fallback|wait`), `phase3-run.sh` (Phase 3 gate), `phase4-policy.sh` / `phase4-fault.sh` / `phase4-capacity.sh` / `phase4-clients.sh` (Phase 4 gate), `pin-model.sh`, `whats-running.sh` (anything left billing: instances in any state, every disk and public IP; `--all-regions`) |
-| `.github/workflows/` | `test.yml` (gateway tests + image build); `terraform.yml` (plan on PR, manual apply/destroy); `eval-gate.yml`, `deploy.yml` in later phases |
+| `scripts/` | `up.sh` / `down.sh` (whole environment), `destroy-demo.sh` (staged destroy: cluster, leaked CNI interfaces, network), `k8s-platform.sh up/down` (Karpenter, device plugin, NodePool; removes GPU nodes before destroy), `vllm-smoke.sh` (Phase 2 gate), `deploy-gateway.sh` (gateway on EKS, `--policy fallback|wait`), `phase3-run.sh` (Phase 3 gate), `phase4-policy.sh` / `phase4-fault.sh` / `phase4-capacity.sh` / `phase4-clients.sh` (Phase 4 gate), `pin-model.sh`, `nat-bytes.sh` (what went through the NAT gateway, from CloudWatch), `mirror_model.py` (used by the mirror workflow), `whats-running.sh` (anything left billing: instances in any state, every disk and public IP; `--all-regions`) |
+| `.github/workflows/` | `test.yml` (gateway tests + image build); `terraform.yml` (plan on PR, manual apply/destroy); `mirror.yml` (manual: the vLLM image and pinned weights into ECR and S3, from GitHub's side); `eval-gate.yml`, `deploy.yml` in later phases |
 | `docs/` | Build plan, architecture, ADRs, incidents, evidence (screenshots, raw outputs) |
 
 ## Verified results
@@ -129,7 +129,7 @@ terraform apply (manual, aws-demo env) → Apply complete! Resources: 56 added (
 kubectl get nodes (from CI and Mac)    → 2 × Ready, v1.37.1, private subnets, one per AZ
 terraform destroy + make running       → Verified: nothing billable by the hour
 AWS access keys stored in GitHub       → none (two role ARNs, as secrets)
-Cost of the phase                      → ~$0.30 estimated (77 cluster-minutes)
+Cost of the phase                      → ~$0.30 estimated (77 cluster-minutes); network charges that day $0.16 (Cost Explorer)
 ```
 
 Phase 2, self-hosted model on a GPU (us-east-1, 2026-11-24). Full output:
@@ -141,7 +141,7 @@ GPU node                               → g6.xlarge, NVIDIA L4, driver 580.178.
 Qwen2.5-7B-Instruct bf16, single stream → 17.6 tokens/s (~88% of the L4's memory-bandwidth ceiling)
 4 concurrent requests                  → 69.0 tokens/s aggregate (3.9×)
 Scale vLLM to zero                     → GPU node removed by Karpenter after 9m21s
-Cost of the phase                      → ~$2 estimated, ~$0.23 of it the passing run
+Cost of the phase                      → ~$2 estimated; network charges alone were $2.79 (48 GB through the NAT: incident #14)
 ```
 
 Phase 3, autoscaling on demand, not CPU (us-east-1, 2026-11-26). Full output:
@@ -154,7 +154,7 @@ Cold start with the wait policy         → first user waited 403 s, 0 Claude re
 vLLM CPU, idle vs 8 concurrent clients  → ~14m vs mean 359m: not a usable scaling signal
 One L4 replica, 4 → 8 clients           → p50 7.5 s → 7.6 s (target of 4/replica is too low)
 Last request → no GPU                   → 22 m 11 s = 2 m window + 10 m cooldown + 2 m Karpenter + 7–8 m EC2 terminating the GPU
-Cost of the phase                       → ~$2.40 estimated AWS, plus fallback API usage
+Cost of the phase                       → ~$2.40 estimated; network charges alone were $3.95 (70 GB through the NAT: incident #14)
 ```
 
 Phase 4, the gateway as a platform (us-east-1, 2026-12-04). Full output:
@@ -170,8 +170,13 @@ KEDA target per replica                → 4 → 24 (p95 within 20% of a single 
 Cost per M output tokens, self-hosted  → $12.09 at 1 client, $0.63 at 24, $0.21 at 96 (Claude Haiku: $0.50)
 RAG /ask with a TS chunk in context    → pinned to self-hosted, grounded answer citing both passages
 Injection screener on Qwen2.5-7B       → 3/3 hand-written cases right under U and TS (not yet a measurement)
-Cost of the phase                      → ~$2.90 estimated
+Cost of the phase                      → $18.00 actual (Cost Explorer) vs ~$2.90 estimated: $14.05 of it data through the NAT and across zones
 ```
+
+**What Phases 1–4 actually cost: $28.18, against $7.60 estimated.** 71% was
+data movement: every vLLM cold start pulled the model and the image through
+the NAT gateway, often across zones as well. Incident #14 has the breakdown,
+ADR 0015 the fix (S3 endpoint, weights in S3, image in ECR, node-disk cache).
 
 AWS (Phases 5–7), not yet run:
 

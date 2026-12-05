@@ -338,20 +338,37 @@ session had expired after four hours. A correct refusal, but the
 
 ## Cost of this phase
 
-Estimate; Cost Explorer has the real figures a day later.
+**Actual: $18.00 (Cost Explorer, 2026-12-04 UTC), against an estimate of
+~$2.90.** The estimate priced the hours and missed the bytes (incident #14).
 
-| Item | Window (UTC) | Hours | Rate | Est. cost |
-|---|---|---|---|---|
-| Cluster (control plane, 2 × t3.medium, NAT) | 19:33–23:15 | ~3.7 | ~$0.23/h | ~$0.85 |
-| GPU nodes (g6.xlarge and one g5.xlarge; up and down between runs) | ~20:25–23:00 | ~2.3 | $0.81–1.01/h | ~$2.00 |
-| Claude API (213 fallback and oversized answers, Haiku 5.5) | | | | ~$0.02 |
-| **Total** | | | | **~$2.90** |
+| Service | Cost | |
+|---|---|---|
+| EC2 - Other | $14.38 | see below |
+| EC2 - Compute | $3.18 | GPU nodes and the two system nodes; the estimate said ~$2.85 |
+| EKS | $0.37 | control plane |
+| Cost Explorer API | $0.05 | the queries for this check |
+| VPC | $0.02 | most likely public IPv4 addresses |
+| **This project** | **$18.00** | (the account's total that day, $18.58, includes unrelated services) |
 
-vLLM cold-started at least six times (556, 407, 438, 384, 182, 171 s;
-the second fault run's wasn't captured): between
-scripts, KEDA's cooldown took it to zero and Karpenter sometimes removed
-the node. The last two were fast because the GPU node and its cached image
-were still there.
+"EC2 - Other" by usage type:
+
+```
+$ aws ce get-cost-and-usage --time-period Start=2026-12-04,End=2026-12-05 --granularity DAILY \
+    --metrics UnblendedCost UsageQuantity --filter '{"Dimensions":{"Key":"SERVICE","Values":["EC2 - Other"]}}' \
+    --group-by Type=DIMENSION,Key=USAGE_TYPE ...
+DataTransfer-Regional-Bytes 455.2824848297  4.5428248483
+EBS:VolumeP-Throughput.gp3      0.0003038       0.012443648
+EBS:VolumeUsage.gp3     1.0904457802    0.0872356624
+NatGateway-Bytes        211.38005777    9.5121025996
+NatGateway-Hours        5       0.225
+```
+
+211 GB through the NAT gateway at $0.045/GB: the model (~15 GB) on every
+vLLM cold start, the vLLM image (~10 GB) on every new GPU node, six cold
+starts or more. 455 GB across zones at $0.01/GB each way: the GPU nodes,
+including the fault test's `g5` in us-east-1c, reaching a NAT gateway in
+another zone. Claude API usage (213 fallback and oversized answers at Haiku
+5.5 prices) was about $0.02 on the Console. Fixed by ADR 0015.
 
 ## Phase 4 result
 

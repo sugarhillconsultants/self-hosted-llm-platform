@@ -433,6 +433,59 @@ nothing when it fails looks exactly like a step with nothing to report.
 `2>/dev/null` came out of the evidence-gathering paths, and each now
 says when it couldn't read something.
 
+## 14. The NAT gateway cost four times the GPU
+
+The day after Phase 4's session, Cost Explorer put it at **$18.00**, against
+an estimate of $2.90. Compute ($3.18) and EKS ($0.37) were where the estimate
+had them. "EC2 - Other" was **$14.38**, and by usage type it was almost all
+data movement:
+
+| Dec 4 usage type | Amount | Cost |
+|---|---|---|
+| `NatGateway-Bytes` | 211 GB | $9.51 |
+| `DataTransfer-Regional-Bytes` (cross-zone) | 455 GB | $4.54 |
+| `NatGateway-Hours` | 5 h | $0.23 |
+| EBS | | $0.10 |
+
+Every vLLM cold start downloaded the ~15 GB of weights from Hugging Face
+into an `emptyDir`, so a replaced pod downloaded them again even on the same
+node; every new GPU node pulled the ~10 GB vLLM image from Docker Hub. All of
+it went through the one NAT gateway at $0.045/GB. And because the NAT is in
+one zone while Karpenter places GPU nodes in any of four, much of it also
+crossed zones at $0.01/GB each way: 455 GB is about twice 211. The estimates
+counted the NAT's hourly charge and never its per-GB fee.
+
+November's daily breakdown shows the same pattern in every GPU session, and
+that it scales with cold starts, not with traffic: Phase 2 moved 48 GB through
+the NAT, Phase 3 70 GB (two GPU nodes, two cold starts), Phase 4 211 GB (six
+or more). Phase 3's GPUs were in the NAT's zone and crossed less (0.6× the NAT
+bytes); Phase 4's `g5` was not (2.2×). **Phases 1–4 cost $28.18 in all
+against $7.60 estimated; 71% of it was data through the NAT and across
+zones.** (A stopped instance from another project, incident #11, added
+$0.13 a day of EBS to every day of the month; it's removed from these
+figures.)
+
+Fixed (ADR 0015), so that no model or image byte crosses the NAT:
+- **An S3 gateway endpoint** in the VPC: free, and S3 traffic within the
+  region carries no cross-zone charge.
+- **Weights in an S3 bucket** (in `bootstrap`, so it outlives each
+  environment), copied once by `.github/workflows/mirror.yml` on GitHub's
+  runner, where they enter AWS as free inbound transfer. vLLM's init
+  container copies them with a read-only Pod Identity role, and vLLM runs
+  with `HF_HUB_OFFLINE=1`, so a missing file fails rather than downloads.
+- **The vLLM image in ECR** (and the init container's AWS CLI image),
+  copied registry to registry by the same workflow. ECR serves layers from S3, so they take the endpoint too. The
+  manifest names it `mirror.invalid/...`, filled in at apply time: applied
+  any other way it fails at once instead of quietly pulling from Docker Hub.
+- **A cache on the node's disk** (`hostPath`) instead of an `emptyDir`: a pod
+  replaced on the same node, as in Phase 4's fault test, copies nothing.
+- **`scripts/nat-bytes.sh`** reads the NAT's byte counters from CloudWatch,
+  so the next session measures this within minutes instead of a day later.
+
+The general lesson: price the bytes, not only the hours. An hourly estimate
+was right about everything that had a meter running and blind to the one
+charged per gigabyte, which was the largest.
+
 ## After all fixes: a genuine, verified end-to-end pass
 
 ```
