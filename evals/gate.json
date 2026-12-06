@@ -1,0 +1,8 @@
+{
+  "_comment": "How far a capability's score (0-1) may fall below its baseline before the gate fails. Set from the noise each target shows on unchanged prompts; see ADR 0005 and docs/evidence/phase-5.md.",
+  "tolerance": {
+    "cpu-qwen1.5b": 0.025,
+    "claude-haiku": 0.075,
+    "vllm-qwen7b": 0.05
+  }
+}

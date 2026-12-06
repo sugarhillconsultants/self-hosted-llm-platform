@@ -1,0 +1,227 @@
+name: eval-gate
+
+# Phase 5: a prompt or model change can't merge if it makes answers worse.
+# The golden sets (evals/golden) run against two targets on every PR that
+# touches what they measure:
+#   - Qwen2.5-1.5B on the runner's CPU (llama.cpp): the free, deterministic
+#     stand-in for the self-hosted model;
+#   - Claude Haiku 5.5 through the API (about 2 cents a run): the fallback,
+#     and the kind of model most clients use.
+# Each is compared with the BASE branch's evals/baselines; a capability that
+# drops beyond its tolerance (evals/gate.json) fails the PR. The real 7B on
+# EKS is scored in GPU sessions (scripts/eval-vllm.sh). ADR 0005.
+
+on:
+  pull_request:
+    paths:
+      - "prompts/**"
+      - "evals/**"
+      - "k8s/vllm/kustomization.yaml"
+      - "gateway/app/providers/**"
+      - ".github/workflows/eval-gate.yml"
+  # On main: re-measure (and, run three times, measure Claude's run-to-run spread).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LLAMA_CPP_BUILD: b13030
+  LLAMA_CPP_SHA256: c2346f8fec68a454e66fb6afb9586b7bd76d4e2fd2a68cd317d57139ec28218e
+  GGUF_REPO: Qwen/Qwen2.5-1.5B-Instruct-GGUF
+  GGUF_FILE: qwen2.5-1.5b-instruct-q4_k_m.gguf
+  GGUF_REVISION: main
+  # Pinned after the first run prints it; until then the run warns.
+  GGUF_SHA256: ""
+
+jobs:
+  unit:
+    name: eval harness tests (no model)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r gateway/requirements.txt pytest
+      - run: python -m pytest evals/tests -q
+
+  cpu:
+    name: score Qwen2.5-1.5B on CPU
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r gateway/requirements.txt
+
+      - name: llama.cpp server (pinned build, one CPU kernel)
+        run: |
+          curl -sSfL -o llama.tgz \
+            "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_CPP_BUILD/llama-$LLAMA_CPP_BUILD-bin-ubuntu-x64.tar.gz"
+          echo "$LLAMA_CPP_SHA256  llama.tgz" | sha256sum -c -
+          tar xzf llama.tgz
+          # The build ships a kernel per CPU family and picks one at startup;
+          # GitHub's runners vary (AMD and Intel), and different kernels can
+          # round differently and flip a greedy token. Keeping only the AVX2
+          # (Haswell) kernel, which every runner has, keeps scores identical
+          # run to run.
+          find "llama-$LLAMA_CPP_BUILD" -name 'libggml-cpu-*.so' ! -name 'libggml-cpu-haswell.so' -delete
+          ls "llama-$LLAMA_CPP_BUILD"/libggml-cpu-*.so
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/models
+          key: gguf-${{ env.GGUF_FILE }}-${{ env.GGUF_REVISION }}
+
+      - name: Model
+        run: |
+          mkdir -p ~/models
+          f=~/models/$GGUF_FILE
+          [ -s "$f" ] || curl -sSfL -o "$f" "https://huggingface.co/$GGUF_REPO/resolve/$GGUF_REVISION/$GGUF_FILE"
+          sum=$(sha256sum "$f" | cut -d' ' -f1)
+          echo "GGUF sha256: $sum"
+          if [ -n "$GGUF_SHA256" ]; then
+            echo "$GGUF_SHA256  $f" | sha256sum -c -
+          else
+            echo "::warning::GGUF not pinned: set GGUF_SHA256=$sum in eval-gate.yml"
+          fi
+
+      - name: Start the server
+        run: |
+          dir="$PWD/llama-$LLAMA_CPP_BUILD"
+          # One slot, so requests never share a batch (batching changes the
+          # arithmetic); temperature 0 comes with each request.
+          LD_LIBRARY_PATH="$dir" nohup "$dir/llama-server" -m "$HOME/models/$GGUF_FILE" \
+            --host 127.0.0.1 --port 8080 -c 4096 -np 1 -t "$(nproc)" --seed 0 \
+            --alias qwen2.5-1.5b-instruct > llama-server.log 2>&1 &
+          for _ in $(seq 1 120); do curl -sf http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
+          curl -sf http://127.0.0.1:8080/health
+          grep -iE "cpu|AVX|system_info" llama-server.log | head -5 || true
+
+      - name: Run the golden sets
+        run: python -m evals.run --target cpu-qwen1.5b --out reports/cpu-qwen1.5b.json
+
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: report-cpu-qwen1.5b
+          path: |
+            reports/
+            llama-server.log
+          if-no-files-found: ignore
+
+  claude:
+    name: score Claude Haiku 5.5
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r gateway/requirements.txt
+      - name: Run the golden sets
+        if: env.HAS_KEY == 'true'
+        run: python -m evals.run --target claude-haiku --out reports/claude-haiku.json
+      - if: env.HAS_KEY != 'true'
+        run: echo "::warning::No ANTHROPIC_API_KEY secret, so Claude is not scored"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: report-claude-haiku
+          path: reports/
+          if-no-files-found: ignore
+
+  gate:
+    name: compare with baselines
+    needs: [unit, cpu, claude]
+    if: always() && needs.unit.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: report-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Baselines to compare with
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          mkdir -p base-baselines
+          if [ -n "$BASE_REF" ]; then
+            # The base branch's, not this PR's: a PR can't pass by editing its baseline.
+            for f in $(git ls-tree --name-only "origin/$BASE_REF" evals/baselines/ | grep '\.json$' || true); do
+              git show "origin/$BASE_REF:$f" > "base-baselines/$(basename "$f")"
+            done
+          else
+            cp evals/baselines/*.json base-baselines/ 2>/dev/null || true
+          fi
+          ls base-baselines
+
+      - name: Gate
+        id: gate
+        env:
+          CLAUDE_RESULT: ${{ needs.claude.result }}
+        run: |
+          args=(--required cpu-qwen1.5b)
+          for r in artifacts/reports/*.json; do [ -f "$r" ] && args+=(--report "$r"); done
+          # Claude is required unless its job skipped it for lack of a key (then it succeeds with no report).
+          [ "$CLAUDE_RESULT" = success ] || args+=(--required claude-haiku)
+          [ -f artifacts/reports/claude-haiku.json ] || [ "$CLAUDE_RESULT" != success ] \
+            || args+=(--skipped "claude-haiku not scored: no ANTHROPIC_API_KEY secret.")
+          set +e
+          python -m evals.gate "${args[@]}" --baselines base-baselines --markdown gate.md --write-candidates candidates
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+          cat gate.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: eval-baselines
+          path: candidates/
+          if-no-files-found: ignore
+
+      - name: Comment on the PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('gate.md', 'utf8');
+            const marker = '<!-- eval-gate -->';
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const existing = comments.find(c => c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+      - name: Fail on a regression
+        if: steps.gate.outputs.code != '0'
+        run: |
+          echo "Eval gate failed: see the table above."
+          exit 1
