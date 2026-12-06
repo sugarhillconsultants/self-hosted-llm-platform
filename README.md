@@ -178,6 +178,13 @@ data movement: every vLLM cold start pulled the model and the image through
 the NAT gateway, often across zones as well. Incident #14 has the breakdown,
 ADR 0015 the fix (S3 endpoint, weights in S3, image in ECR, node-disk cache).
 
+```
+Fix verified (2026-12-05)              → cold start + restart: 0.39 GB through the NAT (was 48–211 GB per GPU session)
+"EC2 - Other" for the day              → $0.11 (Phase 4's: $14.38)
+Model weights, S3 → node               → 15 GB in 73 s; a restart on the same node copies nothing (1 s)
+Cold start from zero                   → 478 s: no faster; the 10 GB image pull (3 min) is now the longest step
+```
+
 AWS (Phases 5–7), not yet run:
 
 ```
@@ -192,7 +199,7 @@ eval gate on a deliberately bad prompt → <PR blocked, scores vs baseline>
 | p95 latency | 7.4 s alone; 8.7 s at 24 concurrent | not measured separately |
 | Throughput, one GPU | 18.5 tokens/s per stream; 1,073 tokens/s total at 96 concurrent | per-account rate limits, not hardware |
 | Cost per 1K output tokens | $0.0121 at 1 client, $0.00063 at 24, $0.00021 at 96 (On-Demand, busy GPU only) | $0.0005 |
-| Cold start from zero | ~6–9 min (GPU node + model load); ~3–4 min with the node already up | n/a |
+| Cold start from zero | ~8 min (GPU node, image from ECR, weights from S3, load); ~2.5 min for a restart on the same node | n/a |
 | Eval score (golden set) | Phase 5 | Phase 5 |
 
 Self-hosting's cost depends on load: below ~30 concurrent requests per GPU

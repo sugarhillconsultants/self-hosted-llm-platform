@@ -95,48 +95,191 @@ AWS_PAGER="" aws ce get-cost-and-usage --time-period Start=<day>,End=<day+1> --g
 - `nat-bytes.sh` with a stand-in `aws`: sums both directions, treats "no
   data" as 0, prices at $0.045/GB.
 
+## Session: 2026-12-05, us-east-1
+
+PR #8 merged; bootstrap applied and the mirror run in the morning (no
+cluster); one GPU session 22:24Z–23:24Z: apply run `47576428519` (17 m 23 s),
+destroy run `47580063991` (19 m 52 s).
+
 ## 1. Plan on the PR
 
 ```
-<the plan comment's summary line, and the four resources above>
+$ gh pr checks 8
+✓  terraform/plan (PR) (pull_request)                    26s
+-  terraform/apply-or-destroy (manual only) (pull_request)
+✓  terraform/fmt, validate, test (no AWS) (pull_request) 30s
+
+$ gh pr view 8 --comments | grep "Plan:"
+Plan: 89 to add, 0 to change, 0 to destroy.
+
+$ gh run view --job=145694811339 --log | grep "will be created" | grep -E "vpc_endpoint.s3|vllm"
+  # aws_eks_pod_identity_association.vllm will be created
+  # aws_iam_role.vllm will be created
+  # aws_iam_role_policy.vllm_models will be created
+  # aws_vpc_endpoint.s3 will be created
 ```
+
+`validate` here was the first check of the new Terraform against the AWS
+provider's schema (the sandbox can't reach the registry).
 
 ## 2. Bootstrap
 
 ```
-<terraform plan / apply summary>
+$ terraform plan
+  # aws_s3_bucket.models will be created                       (bucket = "self-hosted-llm-platform-models-…9896", force_destroy = true)
+  # aws_s3_bucket_ownership_controls.models will be created     (BucketOwnerEnforced)
+  # aws_s3_bucket_policy.models will be created                 (deny without TLS)
+  # aws_s3_bucket_public_access_block.models will be created    (all four true)
+  # aws_s3_bucket_server_side_encryption_configuration.models will be created (AES256)
+  # module.ecr_mirror["aws-cli"].aws_ecr_repository.this will be created      (IMMUTABLE, scan on push)
+  # module.ecr_mirror["aws-cli"].aws_ecr_lifecycle_policy.this will be created (keep last 3)
+  # module.ecr_mirror["vllm-openai"].aws_ecr_repository.this will be created
+  # module.ecr_mirror["vllm-openai"].aws_ecr_lifecycle_policy.this will be created
+Plan: 9 to add, 0 to change, 0 to destroy.
 ```
+
+The existing bootstrap resources (state bucket, OIDC roles, budget) only
+refreshed: no change. Then `terraform apply`.
 
 ## 3. Mirror
 
+Run `47527752498`, **3 m 0 s** (estimated 20–40 minutes: GitHub's runners
+are well connected to both sides).
+
 ```
-<the run's summary: both images' digests and sizes, files copied, bucket total>
+Copying public.ecr.aws/aws-cli/aws-cli:2.43.1 -> self-hosted-llm-platform/mirror/aws-cli:2.43.1
+    "bytes": 146548623
+Copying docker.io/vllm/vllm-openai:v0.34.0 -> self-hosted-llm-platform/mirror/vllm-openai:v0.34.0
+    "bytes": 10036562726
+Qwen/Qwen2.5-7B-Instruct@a09a35458c702b33eeacc393d103063234e8bc28: 14 files, 15.24 GB -> s3://self-hosted-llm-platform-models-***/hf/Qwen/Qwen2.5-7B-Instruct/a09a35458c702…
+  copied model-00001-of-00004.safetensors (3.95 GB)
+  copied model-00002-of-00004.safetensors (3.86 GB)
+  copied model-00003-of-00004.safetensors (3.86 GB)
+  copied model-00004-of-00004.safetensors (3.56 GB)
+  (and 10 small files)
+copied 14, already there 0, wrong or missing 0
+
+$ aws s3 ls s3://self-hosted-llm-platform-models-…/hf/ --recursive --summarize | tail -2
+Total Objects: 14
+   Total Size: 15242807270
+$ aws ecr describe-images … (tag, bytes)
+v0.34.0 10036562726
+2.43.1  146548623
 ```
+
+The `aws-cli` tag, which couldn't be checked from the sandbox, existed. Held
+in AWS for ~$1.35 a month (S3 ~$0.35, ECR ~$1.00).
 
 ## 4. Cold start
 
+The first attempt ran while the apply was still creating the cluster
+(`Cluster status is CREATING`; "No gpu NodePool"), so nothing started. After
+the apply finished:
+
 ```
-<vllm-smoke.sh output: timeline, "Model copy from S3", pull events>
+$ ./scripts/vllm-smoke.sh --keep
+[22:44:15Z +0s] Deploying vLLM
+[22:44:23Z +8s] NodeClaim created: gpu-6rxbw
+[22:45:01Z +46s] GPU node Ready: ip-10-40-34-74.ec2.internal, g6.xlarge spot us-east-1b
+[22:45:10Z +55s] Pod scheduled: vllm-69d8f96b4f-h5ksk
+[22:52:13Z +478s] vLLM Ready (model loaded)
+
+-- Model copy from S3 (init container):
+  Model ready in /models/hf/Qwen/Qwen2.5-7B-Instruct/a09a35458c702b33eeacc393d103063234e8bc28: 15G, 73 s
+-- Image pull and container start (pod events):
+  Pulled: Successfully pulled image "…9896.dkr.ecr.us-east-1.amazonaws.com/self-hosted-llm-platform/mirror/aws-cli:2.43.1" in 5.022s (5.022s including waiting). Image size: 146549990 bytes.
+  Pulled: Successfully pulled image "…9896.dkr.ecr.us-east-1.amazonaws.com/self-hosted-llm-platform/mirror/vllm-openai:v0.34.0" in 2m59.666s (2m59.666s including waiting). Image size: 10036573495 bytes.
+-- GPU:
+  NVIDIA L4, 580.178.04, 19462 MiB, 23034 MiB
+
+== /v1/models
+{"id":"qwen2.5-7b-instruct","root":"/models/hf/Qwen/Qwen2.5-7B-Instruct/a09a35458c702b33eeacc393d103063234e8bc28","max_model_len":8192}
+
+== One completion
+  2.220395s, 33 tokens: "A Kubernetes readiness probe checks if a container is ready to start accepting traffic, …"
+
+== Single-stream throughput (512 tokens, temperature 0)
+  512 tokens in 29.214260s = 17.5 tokens/s (includes prefill)
+
+== 4 concurrent requests (batching)
+  2048 tokens in 29.8s = 68.7 tokens/s aggregate
 ```
+
+- **Served from the local copy** (`root` is the node path) and offline, at
+  the same speed as Phase 2 (17.6 and 69.0 tokens/s there): same model,
+  same L4.
+- **First Spot GPU of the project:** every earlier launch found no Spot
+  capacity for `g5`/`g6`.
+- **The cold start is no faster: 478 s, against 441 s in Phase 2.** The fix
+  saves money, not time. Node 46 s, aws-cli image 5 s, model copy from S3
+  73 s (~210 MB/s), vLLM image from ECR 3 m 0 s, loading and compiling the
+  remaining ~2 m 45 s. The image pull is now the longest step.
 
 ## 5. Restart on the same node
 
 ```
-<fetch-model log: "Model ready … N s">
+$ kubectl -n llm delete pod -l app=vllm
+$ kubectl -n llm rollout status deploy/vllm --timeout=15m
+deployment "vllm" successfully rolled out
+$ kubectl -n llm logs -l app=vllm -c fetch-model --tail=2
+Model ready in /models/hf/Qwen/Qwen2.5-7B-Instruct/a09a35458c702b33eeacc393d103063234e8bc28: 15G, 1 s
+$ kubectl -n llm get pod -l app=vllm -o jsonpath='{…creationTimestamp} {…Ready lastTransitionTime}'
+2026-12-05T22:54:31Z 2026-12-05T22:56:55Z
 ```
+
+**Cache hit: nothing copied, Ready in 144 s.** The same case in Phase 4's
+fault test (a replaced pod on the same node) took 225 s and downloaded
+15 GB through the NAT again.
 
 ## 6. NAT bytes and teardown
 
 ```
-<nat-bytes.sh output; destroy; make running-all>
+$ kubectl -n llm scale deployment/vllm --replicas=0
+$ ./scripts/nat-bytes.sh 3
+nat-023643873d7ac743b BytesInFromDestination        0.386 GB
+nat-023643873d7ac743b BytesOutToDestination         0.004 GB
+Through the NAT gateway in the last 3 h: 0.390 GB, about $0.02 at $0.045/GB
+
+$ gh run watch   (destroy)
+✓ apply-or-destroy (manual only) in 19m52s
+  ✓ Remove Karpenter nodes and add-ons
+  ✓ destroy
+  ✓ Verify nothing is left billing
+$ make running-all
+ok ap-south-1
+…                (all 17 enabled regions: ok)
+Verified: nothing left billing in any enabled region.
 ```
+
+What's left through the NAT is the cluster's add-on images (Karpenter,
+KEDA, the device plugin, metrics-server) and API calls.
 
 ## 7. Cost Explorer, the next day
 
 ```
-<EC2 - Other by usage type>
+$ aws ce get-cost-and-usage --time-period Start=2026-12-05,End=2026-12-06 … (EC2 - Other, by usage type)
+DataTransfer-Regional-Bytes        0.7636753309    0.0076367534
+NatGateway-Bytes        0.3645935385    0.0164067093
+NatGateway-Hours        2       0.09
 ```
+
+| "EC2 - Other" | Phase 4 (Dec 4) | This session (Dec 5) |
+|---|---|---|
+| `NatGateway-Bytes` | 211 GB, $9.51 | **0.36 GB, $0.016** |
+| `DataTransfer-Regional-Bytes` | 455 GB, $4.54 | **0.76 GB, $0.008** |
+| `NatGateway-Hours` | 5 h, $0.23 | 2 h, $0.09 |
+| **Total** | **$14.38** | **$0.11** |
+
+CloudWatch's 0.39 GB and Cost Explorer's 0.36 GB agree.
 
 ## Result
 
-<to be written from the above>
+**Gate passed on 2026-12-06.** A vLLM cold start from zero moved **0.39 GB
+through the NAT gateway** (gate: under 1 GB), against 48 GB in Phase 2,
+70 GB in Phase 3 and 211 GB in Phase 4; Cost Explorer puts the day's
+"EC2 - Other" at **$0.11**, against $14.38 for Phase 4. The weights came
+from S3 in 73 s, the image from ECR, both through the free endpoint; a pod
+replaced on the same node copied nothing (1 s) and was Ready in 144 s.
+Serving speed is unchanged (17.5 tokens/s single-stream, 68.7 with 4
+concurrent). The cold start itself is not faster (478 s): the 10 GB image
+pull, now 3 minutes, is the next thing to cut if cold starts matter.

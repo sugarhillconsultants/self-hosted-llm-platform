@@ -157,6 +157,10 @@ from each portfolio client in the gateway's logs.
 
 ## Between Phases 4 and 5 — the model and image without the NAT gateway
 
+**Status: passed 2026-12-06** ([evidence](evidence/nat-fix.md)): 0.39 GB
+through the NAT for a cold start and a restart, $0.11 of "EC2 - Other" for
+the day.
+
 Cost Explorer showed the GPU phases' largest cost was data through the NAT
 gateway and across zones, not compute (incident #14). ADR 0015 moves the
 weights to S3 and the image to ECR, reached through a free S3 endpoint, with

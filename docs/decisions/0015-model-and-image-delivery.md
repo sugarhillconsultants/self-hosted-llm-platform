@@ -46,5 +46,12 @@ Identity role; vLLM serves that path offline.
   dedicated, GPU-only node that runs nothing else, and the namespace has no
   Pod Security level that would forbid it; a shared cluster would want a
   CSI-backed volume instead.
-- Cold start should get faster too (S3 within the region is faster than
-  Hugging Face over the internet); the next session will show by how much.
+- Measured 2026-12-05: 0.39 GB through the NAT for a cold start and a
+  restart (was 48–211 GB per GPU session), $0.11 of "EC2 - Other" for the
+  day (was $14.38). The weights copy from S3 in 73 s; a restart on the same
+  node copies nothing.
+- The cold start did **not** get faster (478 s, against 441 s in Phase 2):
+  the model copy got quicker, but the 10 GB image pull from ECR takes
+  3 minutes and loading and compiling ~2 m 45 s. Cutting it further would
+  mean a smaller image or pre-pulling it onto the node (a Karpenter node
+  class with the image in its AMI or a snapshot), not more bandwidth.

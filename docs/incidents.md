@@ -482,6 +482,13 @@ Fixed (ADR 0015), so that no model or image byte crosses the NAT:
 - **`scripts/nat-bytes.sh`** reads the NAT's byte counters from CloudWatch,
   so the next session measures this within minutes instead of a day later.
 
+**Verified 2026-12-05** ([evidence](evidence/nat-fix.md)): one cold start
+plus a restart moved **0.39 GB** through the NAT (CloudWatch) and 0.76 GB
+across zones; Cost Explorer put the day's "EC2 - Other" at **$0.11**,
+against $14.38 for Phase 4. The restarted pod copied nothing from the
+node's cache. The cold start was no faster (478 s); the 10 GB image pull is
+now its longest step.
+
 The general lesson: price the bytes, not only the hours. An hourly estimate
 was right about everything that had a meter running and blind to the one
 charged per gigabyte, which was the largest.
