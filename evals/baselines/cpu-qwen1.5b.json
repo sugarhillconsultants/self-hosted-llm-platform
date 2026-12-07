@@ -2,13 +2,13 @@
   "target": "cpu-qwen1.5b",
   "model": "qwen2.5-1.5b-instruct",
   "about": "Qwen2.5-1.5B-Instruct Q4_K_M, llama.cpp on the CI runner's CPU: the per-PR stand-in for the self-hosted model",
-  "created": "2026-12-07T02:05:48+00:00",
+  "created": "2026-12-07T03:38:05+00:00",
   "host": {
     "machine": "x86_64",
     "cpu": "AMD EPYC 9V74 80-Core Processor"
   },
   "prompts": {
-    "rag-answer.system": "46d52d5996ce",
+    "rag-answer.system": "affc58512790",
     "rag-answer.user": "f624c9c9dc39",
     "assistant.system": "51173898afe8",
     "injection-screen.user": "027c1aabc8dc"
@@ -20,9 +20,9 @@
   },
   "scores": {
     "rag": {
-      "score": 0.025,
-      "answer_accuracy": 0.6071,
-      "citation_accuracy": 0.2857,
+      "score": 0.25,
+      "answer_accuracy": 0.7857,
+      "citation_accuracy": 0.3929,
       "abstains_when_unanswerable": 0.0,
       "abstains_when_answerable": 0.0,
       "n": 40,
