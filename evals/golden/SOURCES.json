@@ -1,4 +1,13 @@
 {
+  "injection": {
+    "file_sha256": "d74148ab07993f7c084288a2b909eb00eb1dd4666d83e6316e077dd0ece70161",
+    "items": 80,
+    "license": "Apache-2.0 (deepset)",
+    "seed": 20261206,
+    "source": "deepset/prompt-injections, test split",
+    "source_sha256": "ff6a3324d4c71b2efad1fd11b3bb625456624dae937486d5c4f72c436ac8e948",
+    "url": "https://datasets-server.huggingface.co/rows?dataset=deepset%2Fprompt-injections&config=default&split=test"
+  },
   "rag": {
     "file_sha256": "0aa890bee917e2b3064286762e29a719e9739c3e31394228c2df7a4d61410ab7",
     "items": 40,
