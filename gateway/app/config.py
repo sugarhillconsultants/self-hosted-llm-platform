@@ -51,6 +51,10 @@ class Settings:
     # Newer Claude models reject `temperature` with a 400 (incident #2), so it
     # is not sent unless explicitly enabled for a model that accepts it.
     anthropic_send_temperature: bool = False
+    # Sent as {"type": ...}. "disabled" keeps the whole max_tokens budget for
+    # the answer (incident #15); "adaptive" lets the model think; "" omits the
+    # field (Sonnet 5.5 rejects "disabled", and wants "between_tools").
+    anthropic_thinking: str | None = "disabled"
 
     # Which backend "auto" routing tries first.
     primary_backend: str = "self_hosted"
@@ -108,6 +112,7 @@ class Settings:
             anthropic_timeout_s=float(env.get("ANTHROPIC_TIMEOUT_S", "60")),
             anthropic_connect_timeout_s=float(env.get("ANTHROPIC_CONNECT_TIMEOUT_S", "5")),
             anthropic_send_temperature=env.get("ANTHROPIC_SEND_TEMPERATURE", "false").lower() == "true",
+            anthropic_thinking=env.get("ANTHROPIC_THINKING", "disabled").strip() or None,
             primary_backend=primary,
             fallback_enabled=env.get("FALLBACK_ENABLED", "true").lower() == "true",
             max_tokens_limit=int(env.get("MAX_TOKENS_LIMIT", "2048")),

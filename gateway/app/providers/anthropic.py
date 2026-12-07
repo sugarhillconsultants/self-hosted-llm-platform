@@ -22,6 +22,7 @@ class AnthropicProvider:
         timeout_s: float,
         connect_timeout_s: float = 5.0,
         send_temperature: bool = False,
+        thinking: str | None = "disabled",
         base_url: str = "https://api.anthropic.com",
         transport: httpx.AsyncBaseTransport | None = None,
     ):
@@ -29,6 +30,7 @@ class AnthropicProvider:
         self.model = model
         self._api_key = api_key
         self._send_temperature = send_temperature
+        self._thinking = thinking
         self._client = httpx.AsyncClient(
             base_url=base_url,
             timeout=httpx.Timeout(timeout_s, connect=connect_timeout_s),
@@ -52,6 +54,12 @@ class AnthropicProvider:
         # ("`temperature` is deprecated for this model."), incident #2.
         if self._send_temperature:
             body["temperature"] = temperature
+        # Haiku 5.5 thinks by default, and thinking counts against max_tokens:
+        # with the small budgets callers send, it used them all and returned
+        # empty or cut-off text (incident #15). "disabled" for this gateway's
+        # short answers; None omits the field, for models that reject it.
+        if self._thinking:
+            body["thinking"] = {"type": self._thinking}
         if system:
             body["system"] = system
 

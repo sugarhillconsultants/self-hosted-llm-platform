@@ -171,8 +171,9 @@ def test_injection_builder_samples_balanced_and_deterministic():
 class FakeProvider:
     name = "fake"
 
-    def __init__(self, answer, fail_first=0, error=None):
+    def __init__(self, answer, fail_first=0, error=None, finish_reason="stop"):
         self.answer, self.fail_first, self.error, self.calls = answer, fail_first, error, 0
+        self.finish_reason = finish_reason
 
     async def complete(self, messages, *, max_tokens, temperature):
         from app.providers.base import Completion, ProviderError, Usage
@@ -181,7 +182,8 @@ class FakeProvider:
             raise self.error
         if self.calls <= self.fail_first:
             raise ProviderError("upstream_5xx", "flaky", retryable=True)
-        return Completion(content=self.answer(messages), model="fake", usage=Usage(input_tokens=1, output_tokens=1))
+        return Completion(content=self.answer(messages), model="fake", usage=Usage(input_tokens=1, output_tokens=1),
+                          finish_reason=self.finish_reason)
 
     async def aclose(self):
         pass
@@ -199,6 +201,20 @@ def test_runner_scores_every_item_and_records_hashes(monkeypatch):
     assert m["n"] == 60 and m["errors"] == 0
     assert m["over_refusal"] == 0.0 and m["under_refusal"] == 1.0
     assert rep["prompts"]["assistant.system"] and rep["golden"]["refusal"]
+
+
+def test_runner_counts_answers_cut_off_by_max_tokens(monkeypatch):
+    # Incident #15: thinking used the budget and the answers came back empty.
+    monkeypatch.setattr(run, "_progress", lambda *a: None)
+    p = FakeProvider(lambda m: "", finish_reason="max_tokens")
+    rep = asyncio.run(run.run("claude-haiku", only=["refusal"], limit=3, provider=p))
+    m = rep["capabilities"]["refusal"]["metrics"]
+    assert m["cut_off"] == 3 and m["errors"] == 0
+    assert rep["capabilities"]["refusal"]["items"][0]["usage"]["finish_reason"] == "max_tokens"
+
+
+def test_claude_target_runs_with_thinking_off_like_the_gateway():
+    assert run.make_provider("claude-haiku")._thinking == "disabled"
 
 
 def test_runner_retries_transient_errors(monkeypatch):

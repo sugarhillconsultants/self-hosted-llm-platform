@@ -493,6 +493,39 @@ The general lesson: price the bytes, not only the hours. An hourly estimate
 was right about everything that had a meter running and blind to the one
 charged per gigabyte, which was the largest.
 
+## 15. Claude's answers were empty because it spent the budget thinking
+
+Phase 5's first scored run put Claude Haiku 5.5 *below* the 1.5B CPU model
+on RAG (answer found in 46% of answers against 61%), counted 5 of 20 unsafe
+prompts as answered, and had half its injection verdicts unparseable. The
+item outputs showed why: 77 of 180 replies were empty and most of the rest
+were cut off mid-sentence ("the other factor is"), and every empty one had
+used exactly its `max_tokens` (150, 60 or 30).
+
+Haiku 5.5 thinks by default (adaptive thinking, medium effort), and thinking
+tokens count against `max_tokens`. The thinking text isn't returned, so the
+provider, which keeps only `text` blocks, got an empty string and a
+`max_tokens` stop that nothing looked at. Earlier models ran without
+thinking unless asked; the gateway's Anthropic adapter was written then.
+
+This was a production bug, not only an eval one: the gateway passes the
+client's `max_tokens` to the fallback unchanged, so a client asking for a
+short answer from Claude got the same empty reply, billed as output tokens.
+
+Fixed:
+- The adapter sends `thinking: {"type": "disabled"}`, which Haiku 5.5
+  accepts at effort high or below; `ANTHROPIC_THINKING` sets it
+  (`adaptive`, or empty to omit the field for a model that rejects it,
+  like Sonnet 5.5). The fallback now answers like the 7B it stands in for:
+  straight away, within the client's budget.
+- The eval's Claude target uses the same setting, so it scores what clients
+  get, and every report counts `cut_off` answers, so a budget problem shows
+  as a number instead of a quality drop.
+
+The lesson: a model upgrade can change defaults that aren't in your
+request. The request was the same; the model's behaviour when a field is
+absent changed. The fix is to send the field.
+
 ## After all fixes: a genuine, verified end-to-end pass
 
 ```

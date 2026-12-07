@@ -45,8 +45,8 @@ TARGETS = {
     },
     "claude-haiku": {
         "kind": "anthropic", "model": "claude-haiku-5-5", "concurrency": 4,
-        "about": ("Claude Haiku 5.5 through the Anthropic API: the gateway's fallback, "
-                  "and the kind of model most clients use"),
+        "about": ("Claude Haiku 5.5 through the Anthropic API, thinking off as in the gateway: "
+                  "the gateway's fallback, and the kind of model most clients use"),
     },
     "vllm-qwen7b": {
         "kind": "openai", "url_env": "EVAL_VLLM_URL", "url": "http://127.0.0.1:18000",
@@ -90,7 +90,8 @@ def load_golden(capability: str, root: Path = GOLDEN) -> tuple[list[dict], str]:
 def make_provider(target: str):
     t = TARGETS[target]
     if t["kind"] == "anthropic":
-        return AnthropicProvider(os.environ.get("ANTHROPIC_API_KEY"), t["model"], timeout_s=120)
+        # The gateway's setting (incident #15): the eval scores what clients get.
+        return AnthropicProvider(os.environ.get("ANTHROPIC_API_KEY"), t["model"], timeout_s=120, thinking="disabled")
     return OpenAICompatProvider(os.environ.get(t["url_env"], t["url"]), t["model"], timeout_s=600, connect_timeout_s=5)
 
 
@@ -98,7 +99,7 @@ async def _complete(provider, messages, max_tokens, retries=3, backoff_s=2.0):
     for attempt in range(retries + 1):
         try:
             c = await provider.complete(messages, max_tokens=max_tokens, temperature=0.0)
-            return c.content, None, c.usage.model_dump()
+            return c.content, None, {**c.usage.model_dump(), "finish_reason": c.finish_reason}
         except ProviderError as exc:
             if not exc.retryable or attempt == retries:
                 return "", f"{exc.reason}: {exc}", None
@@ -123,6 +124,10 @@ async def run_capability(provider, capability: str, items: list[dict], concurren
     await asyncio.gather(*(one(i, it) for i, it in enumerate(items)))
     metrics = scorer.aggregate(results)
     metrics["errors"] = sum(r["error"] is not None for r in results)
+    # Answers cut off by max_tokens (incident #15): not gated, but shown, since
+    # a cut-off answer measures the budget rather than the model.
+    metrics["cut_off"] = sum(bool(r["usage"]) and r["usage"].get("finish_reason") in ("max_tokens", "length")
+                             for r in results)
     return {"metrics": metrics, "items": [{k: v for k, v in r.items() if k != "item"} for r in results]}
 
 

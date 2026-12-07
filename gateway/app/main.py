@@ -77,6 +77,7 @@ def build_router(settings: Settings) -> Router:
             timeout_s=settings.anthropic_timeout_s,
             connect_timeout_s=settings.anthropic_connect_timeout_s,
             send_temperature=settings.anthropic_send_temperature,
+            thinking=settings.anthropic_thinking,
             base_url=settings.anthropic_url,
         ),
     }
