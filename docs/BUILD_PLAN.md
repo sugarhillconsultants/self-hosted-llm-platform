@@ -181,6 +181,7 @@ next day ([evidence](evidence/nat-fix.md)).
   No item was written for this project. Structured output is left for later.
 - **Prompts under version control** (`prompts/`): the RAG client's and the
   injection screener's, copied verbatim, plus the platform's assistant prompt.
+  The RAG prompt has since been improved here through the gate (PR #12).
 - **Deterministic scorers** (`evals/scorers/`, ADR 0005); no judge model yet.
 - **Targets:** Qwen2.5-1.5B on the CI runner's CPU and Claude Haiku 5.5 on
   every PR; the production 7B in GPU sessions (`scripts/eval-vllm.sh`).

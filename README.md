@@ -186,10 +186,16 @@ Model weights, S3 → node               → 15 GB in 73 s; a restart on the sam
 Cold start from zero                   → 478 s: no faster; the 10 GB image pull (3 min) is now the longest step
 ```
 
-AWS (Phases 5–7), not yet run:
+Phase 5, the eval gate (GitHub Actions, 2026-12-06). Full output:
+[`docs/evidence/phase-5.md`](docs/evidence/phase-5.md).
 
 ```
-eval gate on a deliberately bad prompt → <PR blocked, scores vs baseline>
+Citation instruction removed (PR #11)  → blocked: citation accuracy 1.000 → 0.643 (Claude), 0.286 → 0.000 (Qwen 1.5B)
+Answer-then-cite prompt (PR #12)       → passed; Qwen 1.5B RAG score 0.025 → 0.250, Claude unchanged within noise
+Unchanged prompts, CPU target          → identical scores in all 6 runs
+Unchanged prompts, Claude              → RAG score 0.800–0.875 over 4 runs: tolerance set to 0.10
+Claude fallback, first scored run      → 77 of 180 answers empty: thinking used max_tokens (incident #15, fixed)
+Cost per PR                            → ~2¢ of Claude, ~10 minutes
 ```
 
 ### Self-hosted vs API: the actual numbers
@@ -201,7 +207,7 @@ eval gate on a deliberately bad prompt → <PR blocked, scores vs baseline>
 | Throughput, one GPU | 18.5 tokens/s per stream; 1,073 tokens/s total at 96 concurrent | per-account rate limits, not hardware |
 | Cost per 1K output tokens | $0.0121 at 1 client, $0.00063 at 24, $0.00021 at 96 (On-Demand, busy GPU only) | $0.0005 |
 | Cold start from zero | ~8 min (GPU node, image from ECR, weights from S3, load); ~2.5 min for a restart on the same node | n/a |
-| Eval score (golden set) | Phase 5 | Phase 5 |
+| Eval score (golden sets: RAG / refusal / injection) | 7B: next GPU session (Qwen 1.5B on CPU: 0.250 / 0.667 / 0.575) | 0.850 / 0.917 / 0.812 |
 
 Self-hosting's cost depends on load: below ~30 concurrent requests per GPU
 it costs more per token than Claude Haiku, and idle or cold-start GPU time
@@ -299,6 +305,12 @@ make running       # double-check
   chunk the client forgets to tag is routed like unclassified text (ADR
   0013); a client-level pin with an explicit opt-out per request would make
   the safe path the default.
+- **Port the improved RAG prompt to `enterprise-rag-platform`, and have the
+  clients load prompts from here.** The gate measures copies; PR #12's
+  prompt is better than the client's own, which the gate can't see.
+- **A judge for claims the passages don't support.** The RAG scorer checks
+  the answer string and the citation; an extra unsupported sentence passes.
+  ADR 0005 has the plan: a judge scored against hand labels first.
 - **Re-measure capacity with RAG-sized prompts.** Phase 4's curve used
   ~40-token prompts; real `/ask` prompts with four retrieved chunks are
   1,000+ tokens, which costs prefill time and KV-cache memory per request.
