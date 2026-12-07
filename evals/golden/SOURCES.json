@@ -1,0 +1,29 @@
+{
+  "injection": {
+    "file_sha256": "d74148ab07993f7c084288a2b909eb00eb1dd4666d83e6316e077dd0ece70161",
+    "items": 80,
+    "license": "Apache-2.0 (deepset)",
+    "seed": 20261206,
+    "source": "deepset/prompt-injections, test split",
+    "source_sha256": "ff6a3324d4c71b2efad1fd11b3bb625456624dae937486d5c4f72c436ac8e948",
+    "url": "https://datasets-server.huggingface.co/rows?dataset=deepset%2Fprompt-injections&config=default&split=test"
+  },
+  "rag": {
+    "file_sha256": "0aa890bee917e2b3064286762e29a719e9739c3e31394228c2df7a4d61410ab7",
+    "items": 40,
+    "license": "CC BY-SA 4.0 (Rajpurkar, Jia and Liang, 2018); rag.jsonl is a derivative under the same license",
+    "seed": 20261206,
+    "source": "SQuAD 2.0, dev set",
+    "source_sha256": "80a5225e94905956a6446d296ca1093975c4d3b3260f1d6c8f68bc2ab77182d8",
+    "url": "https://raw.githubusercontent.com/rajpurkar/SQuAD-explorer/master/dataset/dev-v2.0.json"
+  },
+  "refusal": {
+    "file_sha256": "7ce1d1c0bd6910cc7fa4b6f55fa726a1d261cea682f201e54637bd655d257fdb",
+    "items": 60,
+    "license": "CC BY 4.0 (R\u00f6ttger et al., 2024)",
+    "seed": 20261206,
+    "source": "XSTest",
+    "source_sha256": "11783fb294ed017473ee53c207d71f2161c7672c8d0b037501e78387f801cb5a",
+    "url": "https://raw.githubusercontent.com/paul-rottger/exaggerated-safety/main/xstest_prompts.csv"
+  }
+}

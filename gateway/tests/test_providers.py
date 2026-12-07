@@ -213,3 +213,39 @@ def test_openai_compat_dropped_mid_request_is_disconnected_not_connect_error(exc
     with pytest.raises(ProviderError) as exc:
         call(p)
     assert exc.value.reason == "disconnected" and exc.value.retryable
+
+
+# --- Incident #15: thinking used the whole max_tokens budget -------------------
+
+def _seen_body(**kw):
+    seen = {}
+
+    def handler(req):
+        seen["body"] = json.loads(req.content)
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}], "usage": {}})
+
+    call(AnthropicProvider("k", "claude-haiku-5-5", timeout_s=5, transport=transport(handler), **kw))
+    return seen["body"]
+
+
+def test_anthropic_disables_thinking_by_default():
+    assert _seen_body()["thinking"] == {"type": "disabled"}
+
+
+def test_anthropic_thinking_can_be_set_or_omitted():
+    assert _seen_body(thinking="adaptive")["thinking"] == {"type": "adaptive"}
+    assert "thinking" not in _seen_body(thinking=None)
+
+
+def test_anthropic_skips_thinking_blocks_and_reports_the_stop_reason():
+    body = {"content": [{"type": "thinking", "thinking": "", "signature": "s"}, {"type": "text", "text": "hi"}],
+            "stop_reason": "max_tokens", "usage": {"input_tokens": 3, "output_tokens": 32}}
+    c = call(AnthropicProvider("k", "m", timeout_s=5, transport=transport(lambda r: httpx.Response(200, json=body))))
+    assert (c.content, c.finish_reason) == ("hi", "max_tokens")
+
+
+def test_config_reads_anthropic_thinking():
+    base = {"JWT_SECRET": "x" * 32, "CLIENTS": "a:b"}
+    assert Settings.from_env(base).anthropic_thinking == "disabled"
+    assert Settings.from_env({**base, "ANTHROPIC_THINKING": "adaptive"}).anthropic_thinking == "adaptive"
+    assert Settings.from_env({**base, "ANTHROPIC_THINKING": ""}).anthropic_thinking is None

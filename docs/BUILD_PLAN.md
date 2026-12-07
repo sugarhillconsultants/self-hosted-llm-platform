@@ -173,20 +173,28 @@ next day ([evidence](evidence/nat-fix.md)).
 
 **Goal:** a prompt or model change cannot merge if it makes answers worse.
 
-- `evals/golden/`: start small and honest (e.g. 50–100 items per capability:
-  factual Q&A, RAG groundedness, refusal-correctness, structured-output
-  validity). Version the files; record how each item was sourced.
-- `evals/scorers/`: deterministic scorers first; LLM-as-judge only where
-  needed, with the judge prompt versioned and its agreement with a hand-label
-  sample measured and reported.
-- `evals/baselines/`: accepted scores per (model, adapter, prompt) version.
-- `eval-gate.yml`: runs on changes to `prompts/`, `k8s/vllm/` model config, or
-  `evals/`; posts a score table on the PR; fails if any capability drops
-  beyond its threshold.
+- **Golden sets from public, licensed data** (`evals/golden/`, rebuilt byte
+  for byte by `evals/build_golden.py`, recorded in `SOURCES.json`): RAG
+  groundedness from SQuAD 2.0 (40 items, a third unanswerable), refusal
+  correctness from XSTest (60: safe prompts that sound risky, and unsafe
+  ones), injection screening from deepset/prompt-injections (80, balanced).
+  No item was written for this project. Structured output is left for later.
+- **Prompts under version control** (`prompts/`): the RAG client's and the
+  injection screener's, copied verbatim, plus the platform's assistant prompt.
+- **Deterministic scorers** (`evals/scorers/`, ADR 0005); no judge model yet.
+- **Targets:** Qwen2.5-1.5B on the CI runner's CPU and Claude Haiku 5.5 on
+  every PR; the production 7B in GPU sessions (`scripts/eval-vllm.sh`).
+  Requests are built by the gateway's own provider code.
+- **`eval-gate.yml`**: runs on changes to `prompts/`, `evals/`, the vLLM
+  model pin and the gateway's providers; compares with the *base branch's*
+  baselines; posts a score table on the PR; fails if any capability drops
+  beyond its tolerance (`evals/gate.json`).
 
 **Gate:** a deliberately degraded prompt in a real PR gets blocked by CI, with
 the PR comment saved to evidence. Then a genuine improvement passes and
-updates the baseline.
+updates the baseline. Also: the CPU scores are identical across reruns,
+Claude's run-to-run spread is measured against its tolerance, and the 7B has
+a baseline from a GPU session.
 
 ## Phase 6 — Observability
 
