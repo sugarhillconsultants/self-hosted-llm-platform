@@ -52,4 +52,5 @@ def aggregate(scored: list[dict]) -> dict:
         "abstains_when_unanswerable": mean([s["abstained"] for s in una]),
         "abstains_when_answerable": mean([s["abstained"] for s in ans]),
         "n": len(scored),
+        "n_answerable": len(ans),
     }

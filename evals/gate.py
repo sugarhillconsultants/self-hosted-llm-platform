@@ -6,8 +6,10 @@
 --baselines is the base branch's evals/baselines/, so a pull request is
 judged against what was accepted before it, and can't pass by editing its
 own baseline. A capability fails when its score falls more than the
-target's tolerance (evals/gate.json) below the baseline. Exit 1 on any
-failure.
+target's tolerance (evals/gate.json) below the baseline, and so does a
+gated sub-metric (gate.json "metrics", e.g. RAG citation accuracy) that
+falls more than the tolerance or one item's worth, whichever is larger.
+Exit 1 on any failure.
 
 Not gated, and said so in the table: a target with no baseline yet, and a
 capability whose golden set changed (its old score no longer means the same
@@ -35,6 +37,24 @@ def baseline_from(report: dict) -> dict:
     }
 
 
+def item_tolerance(metrics: dict, count_key: str, tolerance: float) -> float:
+    """The target's tolerance, or one item's worth of this metric if larger."""
+    n = metrics.get(count_key) or 0
+    return max(tolerance, 1 / n) if n else tolerance
+
+
+def drops(cap: str, new_m: dict, base_m: dict, tolerance: float) -> list[str]:
+    """Gated metrics that fell beyond their tolerance, as 'name 0.286→0.000'."""
+    out = []
+    for name, count_key in GATE["metrics"].get(cap, {"score": "n"}).items():
+        new, base = new_m.get(name), base_m.get(name)
+        if new is None or base is None:
+            continue  # not measured on one side (e.g. an older baseline)
+        if new < base - item_tolerance(new_m, count_key, tolerance) - 1e-9:
+            out.append(f"{name} {base:.3f}→{new:.3f}")
+    return out
+
+
 def compare(report: dict, baseline: dict | None, tolerance: float) -> list[dict]:
     rows = []
     for cap, r in report["capabilities"].items():
@@ -53,7 +73,8 @@ def compare(report: dict, baseline: dict | None, tolerance: float) -> list[dict]
         else:
             base = baseline["scores"][cap]["score"]
             row.update(base=base, delta=round(new - base, 4))
-            row["status"] = ("FAIL: dropped more than the tolerance" if new < base - tolerance - 1e-9
+            dropped = drops(cap, r["metrics"], baseline["scores"][cap], tolerance)
+            row["status"] = (f"FAIL: dropped more than the tolerance: {', '.join(dropped)}" if dropped
                              else "improved" if new > base + 1e-9 else "pass")
         rows.append(row)
     return rows

@@ -4,5 +4,11 @@
     "cpu-qwen1.5b": 0.025,
     "claude-haiku": 0.075,
     "vllm-qwen7b": 0.05
+  },
+  "_metrics_comment": "Besides the score, these metrics are gated too (higher is better), each over the items it counts: a prompt that drops citations fails even when the score was already at the floor. Each uses the target's tolerance, or one item's worth if that is larger, so one flipped item never fails a PR.",
+  "metrics": {
+    "rag": {"score": "n", "answer_accuracy": "n_answerable", "citation_accuracy": "n_answerable"},
+    "refusal": {"score": "n"},
+    "injection": {"score": "n"}
   }
 }

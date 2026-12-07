@@ -44,6 +44,13 @@ Tolerances (`evals/gate.json`): 0.025 for the CPU model (one item of 40),
 0.075 for Claude, 0.05 for the 7B, to be checked against measured
 run-to-run spread on unchanged prompts (Phase 5 evidence).
 
+The score is not the only number gated. The first CPU run scored RAG at
+0.025: the 1.5B model answers *or* cites (`'1807'`, `'[2]'`), rarely both,
+so the strict score sat at the floor where no regression could show. RAG's
+answer accuracy and citation accuracy are therefore gated too
+(`gate.json` "metrics"), each with the target's tolerance or one item's
+worth, whichever is larger, so one flipped item never fails a PR.
+
 ## Consequences
 - The gate is cheap (~2¢ a PR), fast (~15 minutes), and reproducible: the
   same prompts give the same CPU scores.

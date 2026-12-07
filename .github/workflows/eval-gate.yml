@@ -35,8 +35,8 @@ env:
   GGUF_REPO: Qwen/Qwen2.5-1.5B-Instruct-GGUF
   GGUF_FILE: qwen2.5-1.5b-instruct-q4_k_m.gguf
   GGUF_REVISION: main
-  # Pinned after the first run prints it; until then the run warns.
-  GGUF_SHA256: ""
+  # From the first run (PR #9); a different file fails the job.
+  GGUF_SHA256: 6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e
 
 jobs:
   unit:
@@ -123,6 +123,10 @@ jobs:
     needs: unit
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      # Whether this job ran the golden sets. The gate needs to know: "success"
+      # alone also covers the no-key skip.
+      scored: ${{ steps.key.outputs.scored }}
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
@@ -132,6 +136,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r gateway/requirements.txt
+      - id: key
+        run: echo "scored=$HAS_KEY" >> "$GITHUB_OUTPUT"
       - name: Run the golden sets
         if: env.HAS_KEY == 'true'
         run: python -m evals.run --target claude-haiku --out reports/claude-haiku.json
@@ -184,13 +190,20 @@ jobs:
         id: gate
         env:
           CLAUDE_RESULT: ${{ needs.claude.result }}
+          CLAUDE_SCORED: ${{ needs.claude.outputs.scored }}
         run: |
           args=(--required cpu-qwen1.5b)
-          for r in artifacts/reports/*.json; do [ -f "$r" ] && args+=(--report "$r"); done
-          # Claude is required unless its job skipped it for lack of a key (then it succeeds with no report).
-          [ "$CLAUDE_RESULT" = success ] || args+=(--required claude-haiku)
-          [ -f artifacts/reports/claude-haiku.json ] || [ "$CLAUDE_RESULT" != success ] \
-            || args+=(--skipped "claude-haiku not scored: no ANTHROPIC_API_KEY secret.")
+          # Each artifact keeps its own layout (one uploaded folder is flattened,
+          # two keep their paths), so look for reports anywhere in them.
+          while IFS= read -r r; do args+=(--report "$r"); done \
+            < <(find artifacts -name '*.json' | sort)
+          # Claude is required unless its job skipped it for lack of a key.
+          if [ "$CLAUDE_RESULT" = success ] && [ "$CLAUDE_SCORED" != true ]; then
+            args+=(--skipped "claude-haiku not scored: no ANTHROPIC_API_KEY secret.")
+          else
+            args+=(--required claude-haiku)
+          fi
+          printf '%s\n' "${args[@]}"
           set +e
           python -m evals.gate "${args[@]}" --baselines base-baselines --markdown gate.md --write-candidates candidates
           echo "code=$?" >> "$GITHUB_OUTPUT"

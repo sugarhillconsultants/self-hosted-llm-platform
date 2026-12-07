@@ -234,7 +234,7 @@ def test_rag_messages_number_the_passages():
 def report(scores, target="cpu-qwen1.5b", golden=None, errors=0):
     return {"target": target, "model": "m", "about": "a", "started": "t", "seconds": 1, "host": {},
             "prompts": {"p": "h1"}, "golden": golden or {c: "g" for c in scores},
-            "capabilities": {c: {"metrics": {"score": s, "n": 10, "errors": errors}} for c, s in scores.items()}}
+            "capabilities": {c: {"metrics": {"score": s, "n": 40, "errors": errors}} for c, s in scores.items()}}
 
 
 def base(scores, golden=None):
@@ -262,6 +262,39 @@ def test_gate_does_not_compare_across_golden_set_changes():
 def test_gate_fails_a_run_with_unanswered_items():
     rows = gate.compare(report({"rag": 0.9}, errors=2), base({"rag": 0.9}), 0.025)
     assert rows[0]["status"].startswith("FAIL")
+
+
+def rag_report(**m):
+    metrics = {"score": 0.1, "n": 40, "n_answerable": 28, "answer_accuracy": 0.6,
+               "citation_accuracy": 0.3, "errors": 0, **m}
+    rep = report({"rag": metrics["score"]})
+    rep["capabilities"]["rag"]["metrics"] = metrics
+    return rep
+
+
+def test_gate_fails_a_citation_drop_even_when_the_score_holds():
+    # The CPU model's RAG score sits near the floor; the sub-metrics still have room to fall.
+    rows = gate.compare(rag_report(citation_accuracy=0.0), gate.baseline_from(rag_report()), 0.025)
+    assert rows[0]["status"].startswith("FAIL") and "citation_accuracy 0.300→0.000" in rows[0]["status"]
+
+
+def test_gate_allows_one_flipped_item_on_a_smaller_metric():
+    # One of 28 answerable items is 0.036, more than the CPU tolerance; it still passes. Two fail.
+    b = gate.baseline_from(rag_report(answer_accuracy=0.6071))
+    assert gate.compare(rag_report(answer_accuracy=0.5714), b, 0.025)[0]["status"] == "pass"
+    assert gate.compare(rag_report(answer_accuracy=0.5357), b, 0.025)[0]["status"].startswith("FAIL")
+
+
+def test_gate_skips_a_metric_the_baseline_lacks():
+    b = gate.baseline_from(rag_report())
+    del b["scores"]["rag"]["citation_accuracy"]
+    assert gate.compare(rag_report(citation_accuracy=0.0), b, 0.025)[0]["status"] == "pass"
+
+
+def test_rag_aggregate_counts_answerable_items():
+    scored = [{"item": RAG_ITEM, **rag.score(RAG_ITEM, "1807 [2]")},
+              {"item": RAG_UNANSWERABLE, **rag.score(RAG_UNANSWERABLE, "not covered")}]
+    assert rag.aggregate(scored)["n_answerable"] == 1
 
 
 def test_gate_cli_uses_the_given_baselines_and_writes_candidates(tmp_path):
