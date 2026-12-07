@@ -41,8 +41,11 @@ PR; the production 7B in GPU sessions (`scripts/eval-vllm.sh`). Each target
 is compared with its own baseline from the base branch.
 
 Tolerances (`evals/gate.json`): 0.025 for the CPU model (one item of 40),
-0.075 for Claude, 0.05 for the 7B, to be checked against measured
-run-to-run spread on unchanged prompts (Phase 5 evidence).
+0.10 for Claude, 0.05 for the 7B. Claude's started at 0.075 and was widened
+after measuring: four runs on unchanged prompts put its RAG score at 0.800,
+0.850, 0.825 and 0.875, a range of exactly 0.075 (Phase 5 evidence). A gate
+that fails PRs at random is a gate people learn to ignore; the regressions
+it exists for (a lost citation instruction) move a sub-metric by far more.
 
 The score is not the only number gated. The first CPU run scored RAG at
 0.025: the 1.5B model answers *or* cites (`'1807'`, `'[2]'`), rarely both,
@@ -67,5 +70,7 @@ worth, whichever is larger, so one flipped item never fails a PR.
 - The CPU model is a stand-in. A prompt change that helps the 1.5B and hurts
   the 7B would pass the PR gate; the 7B baseline, re-run in each GPU
   session, is where that shows.
-- Small sets (40–80 items per capability) make each item worth 1–3 points;
-  the tolerances are set so one flipped item doesn't fail a PR and two do.
+- Small sets (40–80 items per capability) make each item worth 1–3 points.
+  On the CPU model one flipped item doesn't fail a PR and two do; Claude
+  needs room for three, so it catches large regressions, not small ones.
+  More items would tighten it, at more cost per PR.
