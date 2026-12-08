@@ -1,0 +1,17 @@
+# Applied by scripts/observability.sh after the Helm charts (which bring the
+# PodMonitor and PrometheusRule CRDs). The dashboard reaches Grafana as a
+# ConfigMap its sidecar picks up by label.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - monitors.yaml
+  - alerts.yaml
+configMapGenerator:
+  - name: llm-platform-dashboard
+    namespace: monitoring
+    files:
+      - dashboards/llm-platform.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"

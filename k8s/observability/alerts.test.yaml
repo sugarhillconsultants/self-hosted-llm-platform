@@ -1,0 +1,55 @@
+# promtool unit tests for alerts.yaml (run by check.sh, locally and in CI).
+# 10 requests a minute = 0.167/s, above the alert's 0.1/s floor.
+rule_files:
+  - rules.yml   # extracted from alerts.yaml by check.sh
+evaluation_interval: 15s
+tests:
+  # A serving vLLM pod is lost (Phase 4's fault test): from minute 10 on,
+  # half the answers fall back. Fires once the rate has been >20% for 1m.
+  - interval: 15s
+    input_series:
+      - series: 'kube_deployment_status_replicas_ready{namespace="llm", deployment="vllm"}'
+        values: '1x40 0x40'
+      - series: 'gateway_request_duration_seconds_count{served_by="self_hosted", fallback="no"}'
+        values: '0+2.5x40 100+1.25x40'
+      - series: 'gateway_request_duration_seconds_count{served_by="anthropic", fallback="yes"}'
+        values: '0x40 0+1.25x40'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: GatewayFallbackRateHigh
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: GatewayFallbackRateHigh
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "50% of answers came from the fallback (Claude API)"
+              description: >-
+                The self-hosted model was serving within the last 15 minutes and
+                is now failing over. Check the vLLM pod (kubectl -n llm get pods
+                -l app=vllm), its node, and gateway logs for the fallback reason.
+
+  # A cold start from zero: vLLM hasn't been Ready for 15+ minutes and every
+  # answer falls back, by design (ADR 0004). No alert.
+  - interval: 15s
+    input_series:
+      - series: 'kube_deployment_status_replicas_ready{namespace="llm", deployment="vllm"}'
+        values: '0x80'
+      - series: 'gateway_request_duration_seconds_count{served_by="anthropic", fallback="yes"}'
+        values: '0+2.5x80'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: GatewayFallbackRateHigh
+        exp_alerts: []
+
+  # Too little traffic to mean anything: 1 request a minute, all fallbacks.
+  - interval: 15s
+    input_series:
+      - series: 'kube_deployment_status_replicas_ready{namespace="llm", deployment="vllm"}'
+        values: '1x80'
+      - series: 'gateway_request_duration_seconds_count{served_by="anthropic", fallback="yes"}'
+        values: '0+0.25x80'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: GatewayFallbackRateHigh
+        exp_alerts: []

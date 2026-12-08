@@ -3,9 +3,9 @@ name: test
 on:
   push:
     branches: [main]
-    paths: ["gateway/**", "k8s/gateway/policy.json", ".github/workflows/test.yml"]
+    paths: ["gateway/**", "k8s/gateway/policy.json", "k8s/observability/**", "scripts/eval_history.py", "scripts/trace_tree.py", "scripts/tests/**", ".github/workflows/test.yml"]
   pull_request:
-    paths: ["gateway/**", "k8s/gateway/policy.json", ".github/workflows/test.yml"]
+    paths: ["gateway/**", "k8s/gateway/policy.json", "k8s/observability/**", "scripts/eval_history.py", "scripts/trace_tree.py", "scripts/tests/**", ".github/workflows/test.yml"]
 
 permissions:
   contents: read
@@ -29,3 +29,26 @@ jobs:
       - run: python -m pytest -q
       - name: Build image
         run: docker build -t gateway:${{ github.sha }} .
+
+  # Phase 6: the alert's unit tests (promtool), every dashboard query parses,
+  # and the eval-history and trace-tree scripts. No cluster needed.
+  observability:
+    runs-on: ubuntu-latest
+    env:
+      PROMETHEUS_VERSION: 3.16.0
+      PROMETHEUS_SHA256: 68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pytest pyyaml
+      - name: promtool (pinned Prometheus release)
+        run: |
+          f="prometheus-$PROMETHEUS_VERSION.linux-amd64.tar.gz"
+          curl -sSfL -o "$f" "https://github.com/prometheus/prometheus/releases/download/v$PROMETHEUS_VERSION/$f"
+          echo "$PROMETHEUS_SHA256  $f" | sha256sum -c -
+          tar xzf "$f" "prometheus-$PROMETHEUS_VERSION.linux-amd64/promtool"
+          echo "PROMTOOL=$PWD/prometheus-$PROMETHEUS_VERSION.linux-amd64/promtool" >> "$GITHUB_ENV"
+      - run: k8s/observability/check.sh
+      - run: python -m pytest scripts/tests -q

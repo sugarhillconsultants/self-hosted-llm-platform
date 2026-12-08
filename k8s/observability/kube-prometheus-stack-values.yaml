@@ -1,0 +1,89 @@
+# kube-prometheus-stack 94.5.0 for the demo cluster (Phase 6, ADR 0016).
+# Installed by scripts/observability.sh. Everything is per session: no
+# persistent volumes (nothing for `terraform destroy` to trip over, no EBS
+# left billing), no load balancers (Grafana is reached by port-forward).
+fullnameOverride: kps
+
+# EKS runs the control plane: etcd, the scheduler and the controller manager
+# can't be scraped, and the default rules alert on them as "down". The one
+# alert this platform has is in k8s/observability/alerts.yaml.
+defaultRules:
+  create: false
+kubeEtcd: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeControllerManager: {enabled: false}
+kubeProxy: {enabled: false}
+windowsMonitoring: {enabled: false}
+
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 15s
+    # Pick up the PodMonitors and rules in k8s/observability, not only ones
+    # labelled for this Helm release.
+    podMonitorSelectorNilUsesHelmValues: false
+    serviceMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    # Long, because the eval-score history is backfilled from git with its
+    # real dates (scripts/eval_history.py); size-bounded, because it's an emptyDir.
+    retention: 3650d
+    retentionSize: 1500MB
+    storageSpec:
+      emptyDir:
+        sizeLimit: 2Gi
+    nodeSelector: {node-role: system}
+    resources:
+      requests: {cpu: 200m, memory: 600Mi}
+      limits: {memory: 1500Mi}
+
+alertmanager:
+  alertmanagerSpec:
+    nodeSelector: {node-role: system}
+    resources:
+      requests: {cpu: 20m, memory: 32Mi}
+      limits: {memory: 128Mi}
+  # The chart's default config sends everything to a "null" receiver: firing
+  # alerts are read from Alertmanager's API in the Phase 6 run
+  # (scripts/phase6-alert.sh). A real deployment routes them to a pager.
+
+prometheusOperator:
+  nodeSelector: {node-role: system}
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+kube-state-metrics:
+  nodeSelector: {node-role: system}
+
+grafana:
+  fullnameOverride: grafana
+  # The password is generated once into local/.env.eks; scripts/observability.sh
+  # stores it in this Secret. Never in this file.
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  nodeSelector: {node-role: system}
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 384Mi}
+  sidecar:
+    dashboards:
+      # k8s/observability/dashboards, applied as a labelled ConfigMap.
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+  additionalDataSources:
+    - name: Tempo
+      uid: tempo
+      type: tempo
+      access: proxy
+      url: http://tempo.monitoring.svc.cluster.local:3200
+      jsonData:
+        # From a span, jump to the gateway's metrics for the same minutes.
+        tracesToMetrics:
+          datasourceUid: prometheus
+        serviceMap:
+          datasourceUid: prometheus
+        nodeGraph:
+          enabled: true

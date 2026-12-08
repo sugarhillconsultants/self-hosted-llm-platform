@@ -1,6 +1,7 @@
 # The demo environment: built for timed sessions, torn down after each.
 # Approximate running cost: EKS control plane $0.10/h + one NAT gateway
-# ~$0.045/h + 2 x t3.medium ~$0.083/h, about $0.23/hour or $5.50/day if left on.
+# ~$0.045/h + 2 x t3.large ~$0.166/h, about $0.31/hour or $7.50/day if left on
+# (t3.medium until Phase 6's monitoring stack: ADR 0016).
 # A GPU node adds roughly $0.30-0.90/h (g6.xlarge, Spot vs On-Demand) only
 # while vLLM is running; Karpenter removes it when nothing needs it.
 # Data through the NAT gateway is $0.045/GB on top, and was the largest cost

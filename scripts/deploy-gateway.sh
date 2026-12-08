@@ -82,8 +82,16 @@ kubectl kustomize "$ROOT/k8s/overlays/eks" \
   | sed "s|image: gateway:dev|image: $REPO:$TAG|" \
   | kubectl apply -f -
 kubectl -n llm set env deployment/gateway COLD_START_POLICY="$POLICY" >/dev/null
+# Phase 6: traces to Tempo when scripts/observability.sh has installed it.
+if kubectl -n monitoring get svc tempo >/dev/null 2>&1; then
+  kubectl -n llm set env deployment/gateway OTEL_SERVICE_NAME=llm-gateway \
+    OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo.monitoring.svc.cluster.local:4318 >/dev/null
+  TRACING="on (Tempo)"
+else
+  TRACING="off (no Tempo: ./scripts/observability.sh up)"
+fi
 kubectl -n llm rollout restart deployment/gateway >/dev/null
 kubectl -n llm rollout status deployment/redis --timeout=120s
 kubectl -n llm rollout status deployment/gateway --timeout=180s
 echo
-echo "Gateway $REPO:$TAG running, cold-start policy: $POLICY"
+echo "Gateway $REPO:$TAG running, cold-start policy: $POLICY, tracing: $TRACING"

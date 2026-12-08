@@ -1,0 +1,40 @@
+# The platform's alert (Phase 6 gate: it has to fire during a test).
+#
+# Fallback rate: the share of answered requests that the Claude API served
+# because the self-hosted model failed. It costs money (API prices instead of
+# a GPU already paid for) and, for classified text, can't happen at all
+# (ADR 0013), so a sustained rate means something is broken.
+#
+# Not while vLLM is coming up from zero: then every request falls back by
+# design (cold-start policy "fallback", ADR 0004). The alert needs a vLLM pod
+# to have been Ready within the last 15 minutes, i.e. a model that was serving
+# and was lost: a crash, a deleted pod, a reclaimed Spot node.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: llm-gateway
+  namespace: monitoring
+spec:
+  groups:
+    - name: llm-gateway
+      rules:
+        - record: gateway:fallback_ratio:rate2m
+          expr: |
+            sum(rate(gateway_request_duration_seconds_count{fallback="yes"}[2m]))
+              / sum(rate(gateway_request_duration_seconds_count[2m]))
+        - alert: GatewayFallbackRateHigh
+          # Above 20% of answers, with at least ~12 requests in the window so
+          # one unlucky request in a quiet minute doesn't page anyone.
+          expr: |
+            gateway:fallback_ratio:rate2m > 0.2
+              and on() sum(rate(gateway_request_duration_seconds_count[2m])) > 0.1
+              and on() max(max_over_time(kube_deployment_status_replicas_ready{namespace="llm", deployment="vllm"}[15m])) > 0
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $value | humanizePercentage }} of answers came from the fallback (Claude API)"
+            description: >-
+              The self-hosted model was serving within the last 15 minutes and
+              is now failing over. Check the vLLM pod (kubectl -n llm get pods
+              -l app=vllm), its node, and gateway logs for the fallback reason.

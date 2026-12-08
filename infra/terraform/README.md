@@ -10,8 +10,8 @@ Two layers:
 `modules/`: `budget`, `github-oidc`, `ecr`, `cluster-admins` (written here);
 the VPC and EKS come from the pinned community modules (ADR 0009).
 
-**Cost:** `bootstrap` is effectively free. `envs/demo` costs about **$0.23/hour
-(~$5.50/day)** while it exists. Bring it up for a session, then destroy it.
+**Cost:** `bootstrap` is effectively free. `envs/demo` costs about **$0.31/hour
+(~$7.50/day)** while it exists (two t3.large nodes since Phase 6). Bring it up for a session, then destroy it.
 
 ## 0. Prerequisites
 

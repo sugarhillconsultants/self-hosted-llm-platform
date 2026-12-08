@@ -8,10 +8,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from opentelemetry import trace
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-from . import metrics
+from . import metrics, tracing
 from .auth import current_client, issue_token, verify_client
 from .config import Settings
 from .demand import DemandTracker
@@ -118,6 +119,7 @@ def create_app(
         await app.state.quotas.aclose()
 
     app = FastAPI(title="Self-Hosted LLM Gateway", version="0.1.0", lifespan=lifespan)
+    tracing.setup(app)
 
     @app.get("/health")
     async def health():
@@ -153,6 +155,9 @@ def create_app(
             raise HTTPException(422, f"max_tokens exceeds limit of {settings.max_tokens_limit}")
 
         request_id = uuid.uuid4().hex
+        span = trace.get_current_span()
+        span.set_attribute("gateway.client", client)
+        span.set_attribute("gateway.request_id", request_id)
         policy: Policy = request.app.state.policy
         router: Router = request.app.state.router
         est_input = estimate_tokens(body.messages)
@@ -169,16 +174,20 @@ def create_app(
             )
         except PolicyDenied as exc:
             metrics.POLICY_DENIALS.labels(client, str(exc.status)).inc()
+            span.set_attribute("gateway.denied", exc.status)
             log.info("request %s client=%s denied by policy: %s", request_id, client, exc)
             return JSONResponse(status_code=exc.status, content={"id": request_id, "detail": str(exc)})
         # "pin:classification:TS" -> "pin", "tag:task:x" -> "tag": tags are caller-supplied, never labels.
         metrics.ROUTE_DECISIONS.labels(route.decided_by.split(":")[0]).inc()
+        span.set_attribute("gateway.route", route.decided_by)
+        span.set_attribute("gateway.cold_start_policy", route.cold_start)
 
         quotas: QuotaManager = request.app.state.quotas
         try:
             reservation = await quotas.reserve(client, policy.client(client).quota, est_input + body.max_tokens)
         except QuotaExceeded as exc:
             log.info("request %s client=%s quota exceeded (%s)", request_id, client, exc.window)
+            span.set_attribute("gateway.quota_exceeded", exc.window)
             return JSONResponse(
                 status_code=429,
                 headers={"Retry-After": str(exc.retry_after_s)},
@@ -215,6 +224,10 @@ def create_app(
         await quotas.settle(reservation, c.usage.input_tokens + c.usage.output_tokens)
         cost = policy.price(routed.served_by).cost(c.usage.input_tokens, c.usage.output_tokens)
         metrics.COST_USD.labels(routed.served_by, client).inc(cost)
+        span.set_attribute("gateway.served_by", routed.served_by)
+        span.set_attribute("gateway.cost_usd", cost)
+        if routed.fallback_reason:
+            span.set_attribute("gateway.fallback_reason", routed.fallback_reason)
 
         response.headers["x-served-by"] = routed.served_by
         response.headers["x-request-id"] = request_id
@@ -224,9 +237,10 @@ def create_app(
         for window, left in reservation.remaining.items():
             response.headers[f"x-quota-remaining-{window}"] = str(max(0, left))
         log.info(
-            "request %s client=%s route=%s served_by=%s latency_ms=%d fallback=%s tokens=%d/%d cost_usd=%.6f",
+            "request %s client=%s route=%s served_by=%s latency_ms=%d fallback=%s tokens=%d/%d cost_usd=%.6f"
+            " trace=%s",
             request_id, client, route.decided_by, routed.served_by, routed.latency_s * 1000,
-            routed.fallback_reason, c.usage.input_tokens, c.usage.output_tokens, cost,
+            routed.fallback_reason, c.usage.input_tokens, c.usage.output_tokens, cost, tracing.trace_id(),
         )
         return ChatResponse(
             id=request_id,

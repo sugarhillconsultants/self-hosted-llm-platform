@@ -1,0 +1,13 @@
+# Tempo 3.1 (chart 3.2.1, grafana-community) as a single binary: traces from
+# the gateway and the RAG client, kept in the pod for the session (ADR 0016).
+# The chart's default receivers include OTLP on 4317 (gRPC) and 4318 (HTTP);
+# the gateway and the RAG client send OTLP over HTTP.
+tempo:
+  reportingEnabled: false
+  retention: 24h
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 768Mi}
+persistence:
+  enabled: false
+nodeSelector: {node-role: system}

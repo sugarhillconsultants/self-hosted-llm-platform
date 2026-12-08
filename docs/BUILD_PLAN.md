@@ -202,15 +202,35 @@ a baseline from a GPU session.
 **Goal:** one dashboard that answers "is it fast, is it cheap, is it still
 good."
 
-- Prometheus scraping gateway + vLLM; Grafana dashboards committed as JSON.
-- Panels: p50/p95 latency by backend, time-to-first-token, tokens/s, queue
-  depth, replica count, fallback rate, $ per 1K tokens, eval score per
-  baseline over time.
-- OpenTelemetry spans: gateway → provider → (for RAG clients) retrieval.
-- One alert that actually fires during a test (e.g. fallback rate > X%).
+In the cluster, per session, nothing persistent (ADR 0016):
+`scripts/observability.sh up` installs kube-prometheus-stack 94.5.0
+(Prometheus 3.16, Grafana 13.3) and Tempo 3.1 on the system nodes, now two
+t3.large.
 
-**Gate:** dashboard screenshot under real load, a trace screenshot showing the
-full span tree, and the alert firing captured in evidence.
+- **Scraped:** the gateway and vLLM by PodMonitor (`k8s/observability/monitors.yaml`),
+  the cluster by kube-state-metrics. No default rules (EKS's control plane
+  can't be scraped).
+- **One dashboard, committed as JSON** (`k8s/observability/dashboards/llm-platform.json`):
+  *fast*: what callers waited, p50/p95 by who answered; vLLM time to first
+  token; output tokens/s; queue and KEDA demand; replicas and GPU nodes; KV
+  cache. *Cheap*: fallback rate; requests by backend; $ per 1K output
+  tokens, the gateway's estimate beside the GPU at its current load; spend
+  per hour. *Still good*: the eval score of every accepted baseline over
+  time, backfilled from git (`scripts/eval_history.py`).
+- **Traces** (OpenTelemetry → Tempo): `POST /ask` → `retrieval` →
+  `generation` in enterprise-rag-platform, then `POST /v1/chat` → one
+  `backend …` span per attempt → the HTTP call, in the gateway, in one trace
+  (`traceparent`). Off unless an OTLP endpoint is set; no request text on
+  spans.
+- **One alert:** `GatewayFallbackRateHigh` (`k8s/observability/alerts.yaml`):
+  >20% of answers from the fallback for 1 minute, with real traffic, only
+  when vLLM was serving in the last 15 minutes (cold starts fall back by
+  design). promtool unit tests in CI (`k8s/observability/check.sh`).
+
+**Gate:** dashboard screenshot under real load (`scripts/phase6-load.sh`), a
+trace screenshot showing the full span tree (`scripts/phase6-trace.sh`), and
+the alert firing captured in evidence (`scripts/phase6-alert.sh`). Same
+session: the 7B eval baseline (Phase 5, `scripts/eval-vllm.sh --accept`).
 
 ## Phase 7 — Red-team, write-up, teardown
 
