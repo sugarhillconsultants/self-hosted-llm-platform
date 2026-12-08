@@ -92,6 +92,10 @@ up() {
     (( SECONDS - t0 > 300 )) && { echo "No Prometheus pod after 5 min"; kubectl -n "$NS" get pods; exit 1; }
     sleep 5
   done
+  # On a re-run, a values change rolls the pod: wait for the new one, so the
+  # backfill doesn't land in a pod that's about to be replaced.
+  kubectl -n "$NS" rollout status "$(kubectl -n "$NS" get statefulset -l app.kubernetes.io/name=prometheus -o name)" \
+    --timeout=5m >/dev/null
   kubectl -n "$NS" wait --for=condition=Ready "pod/$(prometheus_pod)" --timeout=5m >/dev/null
   backfill
   gateway_tracing on

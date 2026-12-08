@@ -30,6 +30,15 @@ prometheus:
     storageSpec:
       emptyDir:
         sizeLimit: 2Gi
+    # A writable /tmp: the root filesystem is read-only, and promtool, run in
+    # this container to backfill the eval history, stages blocks in /tmp
+    # ("mkdir /tmp/head...: read-only file system" on the first real run).
+    volumes:
+      - name: tmp
+        emptyDir: {sizeLimit: 256Mi}
+    volumeMounts:
+      - name: tmp
+        mountPath: /tmp
     nodeSelector: {node-role: system}
     resources:
       requests: {cpu: 200m, memory: 600Mi}
