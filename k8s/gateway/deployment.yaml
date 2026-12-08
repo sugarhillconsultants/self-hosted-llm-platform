@@ -27,7 +27,9 @@ spec:
           # commit-SHA tag from ECR on EKS. Never :latest (log-anomaly #5).
           image: gateway
           ports:
-            - containerPort: 8000
+            # Named for the PodMonitor (k8s/observability/monitors.yaml).
+            - name: http
+              containerPort: 8000
           env:
             - name: SELF_HOSTED_URL
               value: http://local-model.llm.svc.cluster.local:8080

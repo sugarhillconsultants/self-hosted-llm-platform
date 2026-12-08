@@ -1,0 +1,30 @@
+# What Prometheus scrapes in the llm namespace (Phase 6). PodMonitors rather
+# than ServiceMonitors: each gateway replica and each vLLM pod is a target of
+# its own, and dashboards sum across them.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: gateway
+  namespace: monitoring
+spec:
+  namespaceSelector: {matchNames: [llm]}
+  selector:
+    matchLabels: {app: gateway}
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: vllm
+  namespace: monitoring
+spec:
+  namespaceSelector: {matchNames: [llm]}
+  selector:
+    matchLabels: {app: vllm}
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: 15s

@@ -8,9 +8,13 @@ import time
 from dataclasses import dataclass
 from typing import Literal
 
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
+
 from . import metrics
 from .demand import DemandTracker
 from .providers.base import Completion, Message, Provider, ProviderError
+from .tracing import tracer
 
 BackendChoice = Literal["auto", "self_hosted", "anthropic"]
 
@@ -111,6 +115,7 @@ class Router:
                     ):
                         raise
                     metrics.COLD_START_WAITS.inc()
+                    trace.get_current_span().add_event("cold_start_wait", {"reason": err.reason})
                     await asyncio.sleep(self.retry_interval_s)
 
     def _order(self, choice: BackendChoice) -> list[str]:
@@ -153,23 +158,38 @@ class Router:
         for name in order:
             provider = self.providers[name]
             start = time.perf_counter()
-            try:
-                completion = await self._attempt(name, provider, messages, max_tokens, temperature, cold_start)
-            except ProviderError as err:
-                if name == self.tracked_backend and err.retryable:
-                    self.demand.missed()  # for visibility; demand is concurrency
-                metrics.REQUESTS.labels(name, "error").inc()
-                # The full upstream message goes to the log; only the short
-                # reason goes to metrics and clients (incident #2: the reason
-                # "upstream_4xx" alone didn't say what was wrong).
-                log.warning(
-                    "backend %s failed after %.2fs: reason=%s status=%s retryable=%s: %s",
-                    name, time.perf_counter() - start, err.reason, err.status, err.retryable, err,
-                )
-                errors.append((name, err))
-                if not err.retryable:
-                    break
-                continue
+            # One span per backend attempt: a fallback shows as two siblings,
+            # the failed one carrying its reason (Phase 6).
+            with tracer.start_as_current_span(f"backend {name}", record_exception=False,
+                                              set_status_on_exception=False) as span:
+                span.set_attribute("gateway.backend", name)
+                span.set_attribute("gateway.attempt", len(errors) + 1)
+                try:
+                    completion = await self._attempt(name, provider, messages, max_tokens, temperature, cold_start)
+                except ProviderError as err:
+                    span.set_attribute("gateway.outcome", "error")
+                    span.set_attribute("gateway.error_reason", err.reason)
+                    if err.status is not None:
+                        span.set_attribute("http.response.status_code", err.status)
+                    span.set_status(Status(StatusCode.ERROR, err.reason))
+                    if name == self.tracked_backend and err.retryable:
+                        self.demand.missed()  # for visibility; demand is concurrency
+                    metrics.REQUESTS.labels(name, "error").inc()
+                    # The full upstream message goes to the log; only the short
+                    # reason goes to metrics, spans and clients (incident #2:
+                    # the reason "upstream_4xx" alone didn't say what was wrong).
+                    log.warning(
+                        "backend %s failed after %.2fs: reason=%s status=%s retryable=%s: %s",
+                        name, time.perf_counter() - start, err.reason, err.status, err.retryable, err,
+                    )
+                    errors.append((name, err))
+                    if not err.retryable:
+                        break
+                    continue
+                span.set_attribute("gateway.outcome", "ok")
+                span.set_attribute("gen_ai.response.model", completion.model)
+                span.set_attribute("gen_ai.usage.input_tokens", completion.usage.input_tokens)
+                span.set_attribute("gen_ai.usage.output_tokens", completion.usage.output_tokens)
 
             latency = time.perf_counter() - start
             metrics.REQUESTS.labels(name, "ok").inc()

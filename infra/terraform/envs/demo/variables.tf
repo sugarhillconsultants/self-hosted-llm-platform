@@ -18,9 +18,11 @@ variable "kubernetes_version" {
 }
 
 variable "system_node_instance_type" {
-  description = "CPU nodes for the gateway and cluster add-ons. GPUs arrive in Phase 2."
+  # t3.large from Phase 6: Prometheus, Grafana and Tempo (ADR 0016) don't fit
+  # beside the add-ons on two 4 GiB t3.medium nodes.
+  description = "CPU nodes for the gateway, cluster add-ons and monitoring. GPUs come from Karpenter."
   type        = string
-  default     = "t3.medium"
+  default     = "t3.large"
 }
 
 variable "api_allowed_cidrs" {

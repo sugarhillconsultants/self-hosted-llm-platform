@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Create the demo environment from your Mac (the same thing the workflow's
-# "apply" does from CI). Costs ~$0.23/hour until ./scripts/down.sh.
+# "apply" does from CI). Costs ~$0.31/hour until ./scripts/down.sh.
 # shellcheck source-path=SCRIPTDIR source=_common.sh
 source "$(dirname "$0")/_common.sh"
 
@@ -17,5 +17,5 @@ aws eks update-kubeconfig --region "$AWS_REGION" --name "$(terraform -chdir="$DE
 kubectl get nodes -o wide
 "$ROOT/scripts/k8s-platform.sh" up
 echo
-echo "Up in $(( ($(date +%s) - start) / 60 )) min. Now costing ~\$0.23/hour (plus a GPU node"
+echo "Up in $(( ($(date +%s) - start) / 60 )) min. Now costing ~\$0.31/hour (plus a GPU node"
 echo "while vLLM runs): run ./scripts/down.sh when finished."

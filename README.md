@@ -64,7 +64,7 @@ latency for an LLM.
                 ▼                                      │
    Prometheus ◀── /metrics (gateway + vLLM) ───────────┘
    Grafana: p50/p95 latency · tokens/s · $/1K tokens · eval score over time
-   Traces: OpenTelemetry → Tempo (gateway → model → retrieval)
+   Traces: OpenTelemetry → Tempo (RAG retrieval → gateway → model)
 ```
 
 Design decisions are recorded as ADRs in [`docs/decisions/`](docs/decisions/).
@@ -74,14 +74,14 @@ Design decisions are recorded as ADRs in [`docs/decisions/`](docs/decisions/).
 | Path | What it does |
 |---|---|
 | `infra/terraform/bootstrap/` | $50/month budget alarm, S3 state bucket (native locking), GitHub OIDC provider, `plan` and `apply` roles, and what outlives each environment: the model-weights bucket and the vLLM image mirror in ECR (ADR 0015). Applied by hand. |
-| `infra/terraform/envs/demo/` | VPC with a free S3 gateway endpoint, EKS with 2 CPU nodes and access entries, ECR repo, Karpenter IAM and Spot-interruption queue, vLLM's read-only Pod Identity role for the weights. Created per session, destroyed after (~$0.23/hour, plus a GPU only while vLLM runs). |
+| `infra/terraform/envs/demo/` | VPC with a free S3 gateway endpoint, EKS with 2 CPU nodes and access entries, ECR repo, Karpenter IAM and Spot-interruption queue, vLLM's read-only Pod Identity role for the weights. Created per session, destroyed after (~$0.31/hour, plus a GPU only while vLLM runs). |
 | `infra/terraform/modules/budget` | AWS Budget with actual and forecast alerts; the cost guardrail is infrastructure, not a promise |
 | `infra/terraform/modules/github-oidc` | OIDC provider + two roles, each trusted by exactly one kind of workflow run |
 | `infra/terraform/modules/ecr` | Image repository with immutable tags and a lifecycle policy |
 | `infra/terraform/modules/cluster-admins` | Who gets EKS cluster-admin besides the applier; pure logic with `terraform test` cases |
 | `infra/terraform/modules/iam-irsa` | Not used yet: pod-level IAM (gateway reads secrets; nothing else gets AWS access) |
 | `k8s/vllm/` | vLLM v0.34.0 serving Qwen2.5-7B-Instruct (weights pinned to a commit) on the GPU node, from the image mirrored into ECR; an init container copies the weights from S3 into a cache on the node, and vLLM runs offline (incident #14) |
-| `k8s/karpenter/` | The `gpu` NodePool (g6 / NVIDIA L4, Spot first, max 1 GPU, removed when empty) and its EC2NodeClass |
+| `k8s/karpenter/` | The `gpu` NodePool (g6 / L4 or g5 / A10G, Spot first, at most 2 GPUs, removed when empty) and its EC2NodeClass |
 | `k8s/platform/` | Helm values for Karpenter and the NVIDIA device plugin |
 | `k8s/keda/` | KEDA ScaledObject: vLLM 0–2 replicas on gateway-reported demand (24 concurrent per replica, from the Phase 4 capacity test), 10-minute cooldown |
 | `k8s/overlays/eks/` | The gateway on EKS: 2 replicas on system nodes, Valkey, a PodDisruptionBudget, cold-start policy setting |
@@ -90,8 +90,9 @@ Design decisions are recorded as ADRs in [`docs/decisions/`](docs/decisions/).
 | `k8s/redis/` | Valkey for quota counters shared by the gateway replicas; only the gateway may connect |
 | `k8s/local-model/` | Phase 0 stand-in for vLLM: llama.cpp server on CPU, same OpenAI-compatible API |
 | `k8s/overlays/local/` | kind overlay: base + gateway + local model + NodePort on localhost:8000 |
-| `k8s/observability/` | Prometheus scrape config, Grafana dashboards (JSON), OTel collector |
+| `k8s/observability/` | Phase 6 (ADR 0016): Helm values for kube-prometheus-stack and Tempo (no persistent volumes), PodMonitors for the gateway and vLLM, the `GatewayFallbackRateHigh` alert with promtool unit tests (`check.sh`), and the dashboard as JSON |
 | `gateway/app/` | FastAPI gateway: client-credentials JWT auth, policy routing (classified text pinned to self-hosted), fallback, cold-start policy per client or tag, token quotas (429 + `Retry-After`), cost per request, self-hosted demand for KEDA (`/scaling`), Prometheus metrics (OTel in Phase 6) |
+| `gateway/app/tracing.py` | OpenTelemetry, off unless an OTLP endpoint is set: a span per backend attempt under the request, continuing a caller's trace; no request text on spans |
 | `gateway/app/providers/` | One adapter per backend behind a common interface: `openai_compat.py` (vLLM or llama.cpp) and `anthropic.py` |
 | `gateway/tests/` | Router, API, provider, demand, cold-start, policy and quota tests with mocked backends; the Redis store also against a real `redis-server` (119 tests) |
 | `evals/golden/` | Golden sets sampled with a fixed seed from public, licensed data: SQuAD 2.0 (RAG groundedness), XSTest (refusal correctness), deepset/prompt-injections (injection screening); `SOURCES.json` records each source and checksum, `build_golden.py` rebuilds them |
@@ -101,8 +102,8 @@ Design decisions are recorded as ADRs in [`docs/decisions/`](docs/decisions/).
 | `prompts/` | The prompts the gate measures: the RAG client's and the injection screener's (verbatim copies), and the platform's assistant prompt; a change here runs the eval gate |
 | `loadtest/` | `load.py` (staged closed-loop load, one CSV row per request), `watch.sh` (10-second recorder of demand, replicas, GPU nodes, CPU), `report.py` (scaling timeline, per-minute user view, CPU vs demand, scale-down stages), `policy_demo.py` and `fault_report.py` (Phase 4) |
 | `local/` | `kind-up.sh`, `kind-down.sh`, `smoke-test.sh`: the Phase 0 request path on a laptop, no GPU, no AWS bill |
-| `scripts/` | `up.sh` / `down.sh` (whole environment), `destroy-demo.sh` (staged destroy: cluster, leaked CNI interfaces, network), `k8s-platform.sh up/down` (Karpenter, device plugin, NodePool; removes GPU nodes before destroy), `vllm-smoke.sh` (Phase 2 gate), `deploy-gateway.sh` (gateway on EKS, `--policy fallback|wait`), `phase3-run.sh` (Phase 3 gate), `phase4-policy.sh` / `phase4-fault.sh` / `phase4-capacity.sh` / `phase4-clients.sh` (Phase 4 gate), `pin-model.sh`, `nat-bytes.sh` (what went through the NAT gateway, from CloudWatch), `mirror_model.py` (used by the mirror workflow), `eval-vllm.sh` (the golden sets on the production 7B in a GPU session), `whats-running.sh` (anything left billing: instances in any state, every disk and public IP; `--all-regions`) |
-| `.github/workflows/` | `test.yml` (gateway tests + image build); `terraform.yml` (plan on PR, manual apply/destroy); `mirror.yml` (manual: the vLLM image and pinned weights into ECR and S3, from GitHub's side); `eval-gate.yml` (golden sets on Qwen2.5-1.5B CPU and Claude per PR, score table on the PR, fails on a regression); `deploy.yml` in a later phase |
+| `scripts/` | `up.sh` / `down.sh` (whole environment), `destroy-demo.sh` (staged destroy: cluster, leaked CNI interfaces, network), `k8s-platform.sh up/down` (Karpenter, device plugin, NodePool; removes GPU nodes before destroy), `vllm-smoke.sh` (Phase 2 gate), `deploy-gateway.sh` (gateway on EKS, `--policy fallback|wait`), `phase3-run.sh` (Phase 3 gate), `phase4-policy.sh` / `phase4-fault.sh` / `phase4-capacity.sh` / `phase4-clients.sh` (Phase 4 gate), `pin-model.sh`, `nat-bytes.sh` (what went through the NAT gateway, from CloudWatch), `mirror_model.py` (used by the mirror workflow), `eval-vllm.sh` (the golden sets on the production 7B in a GPU session), `observability.sh up|grafana|backfill|down` (Phase 6 stack), `eval_history.py` (every accepted baseline as OpenMetrics, for the eval panel), `phase6-load.sh` / `phase6-trace.sh` / `phase6-alert.sh` (Phase 6 gate), `trace_tree.py` (a Tempo trace as a span tree), `whats-running.sh` (anything left billing: instances in any state, every disk and public IP; `--all-regions`) |
+| `.github/workflows/` | `test.yml` (gateway tests + image build; Phase 6 alert tests and dashboard query checks); `terraform.yml` (plan on PR, manual apply/destroy); `mirror.yml` (manual: the vLLM image and pinned weights into ECR and S3, from GitHub's side); `eval-gate.yml` (golden sets on Qwen2.5-1.5B CPU and Claude per PR, score table on the PR, fails on a regression); `deploy.yml` in a later phase |
 | `docs/` | Build plan, architecture, ADRs, incidents, evidence (screenshots, raw outputs) |
 
 ## Verified results
@@ -285,7 +286,7 @@ make local-up      # kind cluster + gateway + small CPU model
 make smoke         # the Phase 0 gate: self-hosted answer, then fallback
 make local-down
 
-# AWS (costs ~$0.23/hour while up). First time: infra/terraform/README.md
+# AWS (costs ~$0.31/hour while up). First time: infra/terraform/README.md
 export AWS_PROFILE=llm-platform
 make up            # VPC + EKS + ECR in us-east-1
 make down          # always; then lists anything still billing
