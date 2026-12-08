@@ -18,15 +18,16 @@ preflight
 kubectl -n monitoring get svc kps-prometheus >/dev/null 2>&1 \
   || { echo "No Prometheus: ./scripts/observability.sh up first."; exit 1; }
 vllm_warm
-# From here KEDA decides the replica count: the load is what scales it.
-vllm_release
-trap 'stop_port_forward' EXIT
+trap 'stop_port_forward; vllm_release' EXIT
 port_forward
 
 echo "== $(date -u +%H:%M:%SZ) load $PROFILE (Grafana: ./scripts/observability.sh grafana)"
 "$PY" "$ROOT/loadtest/load.py" --profile "$PROFILE" --url "$URL" --out "$RUN-phase6-load.csv" \
   > "$RUN-phase6-load.txt" &
 LOAD=$!
+# From here KEDA decides the replica count, but only once it can see the
+# load: unpausing first scaled the warm replica to zero (incident #16).
+vllm_handover_when_busy
 while kill -0 "$LOAD" 2>/dev/null; do
   printf '   %s  vLLM ready/wanted %s/%s  GPU nodes %s\n' "$(date -u +%H:%M:%SZ)" \
     "$(kubectl -n "$NS" get deploy vllm -o jsonpath='{.status.readyReplicas}' 2>/dev/null || echo 0)" \

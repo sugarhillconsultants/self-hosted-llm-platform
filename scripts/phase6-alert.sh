@@ -29,7 +29,8 @@ state() {
 }
 ratio() {
   curl -sf --data-urlencode 'query=gateway:fallback_ratio:rate2m' http://127.0.0.1:19090/api/v1/query \
-    | jq -r '.data.result[0].value[1] // "n/a"' | awk '{ if ($1 == "n/a") print $1; else printf "%.0f%%", $1 * 100 }'
+    | jq -r '.data.result[0].value[1] // "n/a"' \
+    | awk '{ if ($1 == "n/a" || $1 == "NaN") print "no traffic yet"; else printf "%.0f%%", $1 * 100 }'
 }
 
 "$ROOT/scripts/phase4-fault.sh" > "$RUN-alert-fault.txt" 2>&1 &

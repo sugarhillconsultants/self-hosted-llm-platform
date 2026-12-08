@@ -232,6 +232,9 @@ trace screenshot showing the full span tree (`scripts/phase6-trace.sh`), and
 the alert firing captured in evidence (`scripts/phase6-alert.sh`). Same
 session: the 7B eval baseline (Phase 5, `scripts/eval-vllm.sh --accept`).
 
+**Status:** gate met 2026-12-08 ([evidence](evidence/phase-6.md);
+incidents #16–#18).
+
 ## Phase 7 — Red-team, write-up, teardown
 
 **Goal:** close the loop with the rest of the portfolio and publish honest

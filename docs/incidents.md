@@ -526,6 +526,85 @@ The lesson: a model upgrade can change defaults that aren't in your
 request. The request was the same; the model's behaviour when a field is
 absent changed. The fix is to send the field.
 
+## 16. Handing vLLM back to KEDA scaled it to zero at once
+
+Twice in Phase 6's session a warm vLLM replica vanished seconds after a
+script handed it back to KEDA (`docs/evidence/img/phase6-keda-handover.png`):
+
+- After `eval-vllm.sh`: 180 requests went straight to vLLM, as an eval
+  should. The gateway saw none, so KEDA saw zero demand all along.
+- In `phase6-load.sh`, which warmed one replica, unpaused KEDA, and only
+  then started 48 clients. KEDA's first look found no demand and scaled
+  to zero; the 48 clients arrived to no model, and 100% of answers came
+  from Claude for ~3 minutes (`phase6-alert-catch-*.png`).
+
+The ScaledObject's 10-minute `cooldownPeriod` counts from the last time the
+scaler was *active*. A replica that was warmed with KEDA paused, and never
+seen with demand, has no such time: KEDA scales it down on its next poll.
+Phase 4's scripts never hit this, because they unpause at the end of a
+load, with demand seen minutes earlier.
+
+Fixed: `phase6-load.sh` hands vLLM back only once the gateway reports
+demand, and 20 s more for KEDA to poll (`vllm_handover_when_busy` in
+`_phase4.sh`); `vllm_release` now says what will happen, and `KEEP_WARM=1`
+leaves the replica paused for a next step that needs it warm. The cost of
+the two surprises: two extra cold starts, ~2 and ~8 minutes of GPU.
+
+**The alert's first catch was this.** `GatewayFallbackRateHigh` went to
+firing within two minutes of the replica disappearing and resolved when the
+new one served (incident #17 has what the clients saw).
+
+## 17. The fallback hit the Claude API's concurrency limit: 44 errors
+
+In the same window, the 48 clients that fell back to Claude at once got
+**44 `502`s in 21 seconds** (10:05:18–10:05:39 UTC). The gateway's log:
+
+```
+backend anthropic failed after 0.32s: reason=rate_limited status=429 retryable=True:
+  anthropic returned 429: {"type":"error","error":{"type":"rate_limit_error",
+  "message":"Number of concurrent requests across all models ha...
+request ... failed: all backends failed (self_hosted: connect_timeout; anthropic: rate_limited)
+```
+
+The API account limits how many requests may be in flight at once, and 48
+were. The gateway tried Claude once per request and, with both backends
+failed, answered 502. Phase 4's fault test never found this: 4 clients fell
+back, not 48.
+
+**What it means:** the fallback is as big as the API account's concurrency
+limit, not as big as the API. A real outage at real traffic would fail the
+same way, after the gateway had already promised fallback.
+
+Not fixed yet (README "next"): a limit on requests in flight to the
+fallback in the gateway, set under the account's own, with requests over
+it waiting briefly or getting a 429 with `Retry-After`, which clients
+already honor, instead of a 502. Raising the account's limit moves the
+ceiling; it doesn't remove it.
+
+## 18. A trace across machines is only as good as their clocks
+
+The first trace from the RAG client (on the Mac) through the gateway (on
+EKS) said it took **58.53 s**; the request took 583 ms. In the waterfall
+the gateway's spans started 58 s *before* their parent
+(`phase6-trace-skewed.png`). `sntp time.apple.com`: the Mac was **58.1 s
+fast**. Each service stamps its own spans; the nodes use Amazon's time
+service, the Mac had drifted (~40 s fast in Phase 4's log matching, 58 s
+now). After `sudo sntp -sS time.apple.com` the same request traced as
+550 ms with the gateway's spans inside the client's (`phase6-trace.png`).
+The span tree and durations were right both times; only placement on the
+timeline was wrong.
+
+Also in that run: the RAG service that `phase4-clients.sh` started on
+Dec 4 was **still running four days later**, holding port 17860, so the
+new one couldn't bind and the script talked to the old one. The scripts
+stopped the subshell that launched it, not the Python process. Fixed: the
+service is started with `exec`, so the PID the scripts stop is Python's,
+and both scripts refuse to start if the port is taken.
+
+The lesson: on a client machine you don't run, assume the clock is wrong.
+Trace across that boundary with care, or compare durations, not start
+times.
+
 ## After all fixes: a genuine, verified end-to-end pass
 
 ```

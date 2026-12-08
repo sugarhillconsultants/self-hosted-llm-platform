@@ -769,7 +769,7 @@
     {
       "id": 15,
       "type": "timeseries",
-      "title": "Eval score per accepted baseline (last 30 days)",
+      "title": "Eval score per accepted baseline (last 7 days)",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -816,7 +816,7 @@
         }
       },
       "description": "One point per commit that changed evals/baselines/, backfilled from git when the stack starts (scripts/eval_history.py). Each step is an accepted baseline: PR #12's prompt is the CPU RAG jump.",
-      "timeFrom": "30d"
+      "timeFrom": "7d"
     },
     {
       "id": 16,
@@ -850,7 +850,20 @@
         "defaults": {
           "decimals": 3
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "score"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "showHeader": true,
@@ -873,6 +886,11 @@
             },
             "renameByName": {
               "Value": "score"
+            },
+            "indexByName": {
+              "target": 0,
+              "capability": 1,
+              "Value": 2
             }
           }
         }

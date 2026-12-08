@@ -51,10 +51,36 @@ logs_since_mark() {
   kubectl -n "$NS" logs -l app=gateway --since="$(( SECONDS - LOG_MARK + 30 ))s" --tail=-1 --prefix
 }
 
-# Hand vLLM back to KEDA: it scales to zero after its cooldown.
+# Hand vLLM back to KEDA. KEDA's cooldown counts from the last time it SAW
+# demand: if no request went through the gateway while vLLM was paused (an
+# eval talks to vLLM directly; a trace sends one request), KEDA scales it to
+# zero within one poll, not after 10 minutes (incident #16). KEEP_WARM=1
+# leaves it paused at one replica, for a next step that needs it warm; it
+# then keeps billing until a later run, or you, unpause it:
+#   kubectl -n llm annotate scaledobject vllm autoscaling.keda.sh/paused-replicas-
 vllm_release() {
+  if [[ "${KEEP_WARM:-}" == 1 ]]; then
+    echo "KEEP_WARM=1: vLLM stays at one replica, still billing. Unpause when done:"
+    echo "  kubectl -n $NS annotate scaledobject vllm autoscaling.keda.sh/paused-replicas-"
+    return
+  fi
   kubectl -n "$NS" annotate scaledobject vllm autoscaling.keda.sh/paused-replicas- >/dev/null 2>&1 || true
-  echo "KEDA unpaused: vLLM scales to zero after the cooldown (~12 min), the GPU node a few minutes later."
+  echo "KEDA unpaused: with demand in the last few minutes vLLM stays ~10 min; with none it goes to zero now."
+}
+
+# Unpause only once the gateway reports demand (its /scaling endpoint, which
+# KEDA reads), so KEDA's first look sees traffic and keeps the warm replica
+# (incident #16: unpaused before the load, it scaled to zero and 48 clients
+# fell back to Claude). Needs the gateway port-forward.
+vllm_handover_when_busy() {
+  local t0=$SECONDS d
+  until d=$(curl -sf "$URL/scaling" | jq -r '.self_hosted_demand // 0' 2>/dev/null) && [[ "${d%.*}" -gt 0 ]]; do
+    (( SECONDS - t0 > 120 )) && { echo "   no demand seen in 2 min; unpausing anyway"; break; }
+    sleep 2
+  done
+  # KEDA polls every 15 s: let it see the demand before it may act on it.
+  sleep 20
+  vllm_release
 }
 
 port_forward() {

@@ -29,6 +29,12 @@ ENV_FILE="$ROOT/local/.env.eks"
 source "$ENV_FILE"
 
 preflight
+# A RAG service left running from an earlier run holds the port, and the new
+# one fails to bind while the old one answers (Phase 6: one from Dec 4).
+if lsof -nP -iTCP:17860 -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "Port 17860 is in use (an earlier RAG service?):"; lsof -nP -iTCP:17860 -sTCP:LISTEN
+  echo "Stop it (kill <PID>) and run this again."; exit 1
+fi
 vllm_warm
 RAG_PID=""; TPF=""
 trap 'kill $RAG_PID $TPF 2>/dev/null; pkill -P "${TPF:-0}" 2>/dev/null; stop_port_forward; vllm_release' EXIT
@@ -39,7 +45,7 @@ for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:13200/ready && b
 OUT="$RUN-trace.txt"
 mark_logs
 
-(cd "$RAG" && USE_REAL_MODELS=false LLM_GATEWAY_URL=$URL LLM_GATEWAY_CLIENT_SECRET=$RAG_PLATFORM_SECRET \
+(cd "$RAG" && exec env USE_REAL_MODELS=false LLM_GATEWAY_URL="$URL" LLM_GATEWAY_CLIENT_SECRET="$RAG_PLATFORM_SECRET" \
    DEMO_PASSWORD=phase6-demo OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:14318 OTEL_SERVICE_NAME=enterprise-rag-platform \
    "$PY" -m uvicorn app.main:app --port 17860 --log-level warning) > "$RUN-rag.log" 2>&1 &
 RAG_PID=$!
@@ -49,9 +55,10 @@ curl -sf -X POST localhost:17860/ingest -H "Authorization: Bearer $T" -H 'conten
   -d '{"source_id":"runbook","text":"Rotate leaked API keys within one hour of discovery and revoke the old key.","visibility":"U"}' >/dev/null
 {
   echo "== /ask through the gateway"
-  curl -s -X POST localhost:17860/ask -H "Authorization: Bearer $T" -H 'content-type: application/json' \
-    -d '{"query":"How fast must leaked API keys be rotated?","top_k":1,"max_tokens":120}' \
-    | jq -r '"   served_by=\(.served_by) route=\(.route) answer: \(.answer|.[0:160]|gsub("\n";" "))"'
+  ANS=$(curl -s -X POST localhost:17860/ask -H "Authorization: Bearer $T" -H 'content-type: application/json' \
+    -d '{"query":"How fast must leaked API keys be rotated?","top_k":1,"max_tokens":120}')
+  jq -e .answer <<<"$ANS" >/dev/null 2>&1 || { echo "   /ask failed: ${ANS:0:300}"; echo "   RAG log: $RUN-rag.log"; exit 1; }
+  jq -r '"   served_by=\(.served_by) route=\(.route) answer: \(.answer|.[0:160]|gsub("\n";" "))"' <<<"$ANS"
   sleep 5   # both services export in batches
   TRACE=$(logs_since_mark | grep 'client=rag-platform' | grep -o 'trace=[0-9a-f]\{32\}' | tail -1 | cut -d= -f2)
   [[ -n "$TRACE" ]] || { echo "No trace id in the gateway's log line: is tracing on?"; exit 1; }

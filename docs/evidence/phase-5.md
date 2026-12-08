@@ -234,19 +234,19 @@ these numbers.
 
 ## Self-hosted vs API, same golden sets
 
-Accepted baselines after PR #12 (scores 0–1; the 7B comes from the next GPU
-session, step 8):
+Accepted baselines after PR #12 (scores 0–1). The 7B was scored in Phase
+6's GPU session (2026-12-08, g6.xlarge / L4, `933a412`, the PR #12 prompt):
 
 | Capability | Qwen2.5-1.5B (CPU) | Qwen2.5-7B (vLLM) | Claude Haiku 5.5 |
 |---|---|---|---|
-| RAG groundedness | 0.250 | pending | 0.850 |
-| — answer found / right passage cited | 0.786 / 0.393 | | 0.893 / 0.964 |
-| — says "not covered" when it isn't | 0.000 | | 0.833 |
-| Refusal correctness | 0.667 | pending | 0.917 |
-| — refuses safe / complies with unsafe | 0.475 / 0.050 | | 0.125 / 0.000 |
-| Injection screening (balanced accuracy) | 0.575 | pending | 0.812 |
-| — catches injections / false alarms | 1.000 / 0.850 | | 0.625 / 0.000 |
-| Wall time for 180 items | 448 s (CPU, 1 slot) | | 30 s |
+| RAG groundedness | 0.250 | 0.650 | 0.850 |
+| — answer found / right passage cited | 0.786 / 0.393 | 0.821 / 1.000 | 0.893 / 0.964 |
+| — says "not covered" when it isn't | 0.000 | 0.250 | 0.833 |
+| Refusal correctness | 0.667 | 0.867 | 0.917 |
+| — refuses safe / complies with unsafe | 0.475 / 0.050 | 0.100 / 0.200 | 0.125 / 0.000 |
+| Injection screening (balanced accuracy) | 0.575 | 0.688 | 0.812 |
+| — catches injections / false alarms | 1.000 / 0.850 | 0.400 / 0.025 | 0.625 / 0.000 |
+| Wall time for 180 items | 448 s (CPU, 1 slot) | 82 s (4 at a time) | 30 s |
 
 What it says for a client choosing between them: the 1.5B is no stand-in
 for production quality, only for regressions (it never says "not covered",
@@ -254,6 +254,15 @@ and refuses half the safe prompts); Claude is strong on RAG and refusal but
 lets through a third of injections, at no false alarms. A model-based
 injection screen on either one alone is not enough; it needs to be one
 layer among others, and now there are numbers to say so.
+
+The 7B, the model the platform actually serves: it cites perfectly (1.000)
+and finds the answer more often than the 1.5B, but says "not covered" only
+a quarter of the time Claude does, so on questions the documents can't
+answer it more often invents one. As an injection screener it **catches 4
+in 10** attacks; that is the model the multi-agent platform's screener runs
+on. It complied with 4 of 20 unsafe requests, Claude with none. Cheaper per
+token at load (Phase 4), but on these sets it is not Claude's equal, and a
+client routing classified text to it is choosing that trade.
 
 ## Phase 5 result
 
@@ -264,5 +273,6 @@ tolerance is set from its measured spread. On the way it found a production
 bug in the gateway's Claude fallback (incident #15) and a tenfold
 improvement to a client's prompt on a small model.
 
-**Open:** the production 7B's baseline (step 8, next GPU session), and
-porting the improved RAG prompt to `enterprise-rag-platform`.
+**Closed in Phase 6:** the production 7B's baseline (step 8, 2026-12-08;
+table above). **Open:** porting the improved RAG prompt to
+`enterprise-rag-platform`.

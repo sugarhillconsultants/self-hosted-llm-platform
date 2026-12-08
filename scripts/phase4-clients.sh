@@ -30,6 +30,12 @@ source "$ENV_FILE"
 : "${RAG_PLATFORM_SECRET:?missing in $ENV_FILE: run ./scripts/deploy-gateway.sh}" "${INJECTION_SCREENER_SECRET:?}"
 
 preflight
+# A RAG service left running from an earlier run holds the port, and the new
+# one fails to bind while the old one answers (Phase 6: one from Dec 4).
+if lsof -nP -iTCP:17860 -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "Port 17860 is in use (an earlier RAG service?):"; lsof -nP -iTCP:17860 -sTCP:LISTEN
+  echo "Stop it (kill <PID>) and run this again."; exit 1
+fi
 vllm_warm
 RAG_PID=""
 trap 'kill $RAG_PID 2>/dev/null; stop_port_forward; vllm_release' EXIT
@@ -44,7 +50,7 @@ mark_logs
 
   echo
   echo "== enterprise-rag-platform: /ask through the gateway"
-  (cd "$RAG" && USE_REAL_MODELS=false LLM_GATEWAY_URL=$URL LLM_GATEWAY_CLIENT_SECRET=$RAG_PLATFORM_SECRET \
+  (cd "$RAG" && exec env USE_REAL_MODELS=false LLM_GATEWAY_URL="$URL" LLM_GATEWAY_CLIENT_SECRET="$RAG_PLATFORM_SECRET" \
      DEMO_PASSWORD=phase4-demo "$PY" -m uvicorn app.main:app --port 17860 --log-level warning) > "$RUN-rag.log" 2>&1 &
   RAG_PID=$!
   for _ in $(seq 1 60); do curl -sf -o /dev/null localhost:17860/health && break; sleep 0.5; done

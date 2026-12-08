@@ -199,6 +199,18 @@ Claude fallback, first scored run      → 77 of 180 answers empty: thinking use
 Cost per PR                            → ~2¢ of Claude, ~10 minutes
 ```
 
+Phase 6, observability (us-east-1, 2026-12-08). Full output:
+[`docs/evidence/phase-6.md`](docs/evidence/phase-6.md).
+
+```
+48 clients, 2 GPUs (KEDA scaled 1 → 2)  → p50 4.75 s, p95 4.95 s, 885 tokens/s; time to first token p50 ~120 ms; KV cache < 8%
+One /ask, RAG client → gateway → vLLM   → one trace, 6 spans, 2 services, 550 ms (325 ms in vLLM)
+vLLM pod deleted under load             → alert firing in 2 min, resolved 2.5 min after recovery; 0 client errors
+Unplanned: replica scaled to 0 by a script → the alert caught it; 44 of 48 simultaneous fallbacks hit the
+                                          Claude API's concurrency limit (502): the fallback has a ceiling (incident #17)
+Qwen2.5-7B as injection screener        → catches 40% of attacks (80 public examples), 2.5% false alarms
+```
+
 ### Self-hosted vs API: the actual numbers
 
 | Metric | Self-hosted (vLLM 0.34, Qwen2.5-7B-Instruct bf16, `g6.xlarge` / L4) | Claude API (Claude Haiku 5.5) |
@@ -208,7 +220,7 @@ Cost per PR                            → ~2¢ of Claude, ~10 minutes
 | Throughput, one GPU | 18.5 tokens/s per stream; 1,073 tokens/s total at 96 concurrent | per-account rate limits, not hardware |
 | Cost per 1K output tokens | $0.0121 at 1 client, $0.00063 at 24, $0.00021 at 96 (On-Demand, busy GPU only) | $0.0005 |
 | Cold start from zero | ~8 min (GPU node, image from ECR, weights from S3, load); ~2.5 min for a restart on the same node | n/a |
-| Eval score (golden sets: RAG / refusal / injection) | 7B: next GPU session (Qwen 1.5B on CPU: 0.250 / 0.667 / 0.575) | 0.850 / 0.917 / 0.812 |
+| Eval score (golden sets: RAG / refusal / injection) | 0.650 / 0.867 / 0.688 (injection: catches 40% of attacks) | 0.850 / 0.917 / 0.812 |
 
 Self-hosting's cost depends on load: below ~30 concurrent requests per GPU
 it costs more per token than Claude Haiku, and idle or cold-start GPU time
@@ -306,6 +318,14 @@ make running       # double-check
   chunk the client forgets to tag is routed like unclassified text (ADR
   0013); a client-level pin with an explicit opt-out per request would make
   the safe path the default.
+- **Cap requests in flight to the fallback.** Phase 6: 48 clients falling
+  back at once hit the Claude API's concurrency limit and 44 got a 502
+  (incident #17). A limit in the gateway, under the account's, with a
+  short wait or a 429 + `Retry-After` past it, makes the fallback degrade
+  instead of fail.
+- **Don't screen injections with the 7B alone.** It catches 40% of the
+  public set (Phase 6's eval). Layer it, or route screening to a model that
+  measures better, and gate it with the eval like any other prompt.
 - **Port the improved RAG prompt to `enterprise-rag-platform`, and have the
   clients load prompts from here.** The gate measures copies; PR #12's
   prompt is better than the client's own, which the gate can't see.
