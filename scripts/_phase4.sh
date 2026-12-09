@@ -104,7 +104,7 @@ metrics_snapshot() {
     kubectl -n "$NS" exec "$pod" --request-timeout=20s -- python -c \
       "import urllib.request as u; print(u.urlopen('http://localhost:8000/metrics', timeout=5).read().decode())" \
       2>/dev/null \
-      | grep -E '^gateway_(requests|fallbacks|cost_usd|quota_rejections|quota_store_errors|route_decisions|policy_denials|cold_start_waits)_total' >> "$out" \
+      | grep -E '^gateway_(requests|fallbacks|cost_usd|quota_rejections|quota_store_errors|route_decisions|policy_denials|cold_start_waits|content_marking_pins|fallback_saturated)_total' >> "$out" \
       || echo "   (could not read counters from $pod)" >&2
   done
 }

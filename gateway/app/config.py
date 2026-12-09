@@ -55,6 +55,10 @@ class Settings:
     # the answer (incident #15); "adaptive" lets the model think; "" omits the
     # field (Sonnet 5.5 rejects "disabled", and wants "between_tools").
     anthropic_thinking: str | None = "disabled"
+    # Incident #17: a cap on requests in flight to the API, under the account's
+    # own concurrency limit; past it, wait anthropic_queue_s, then 429. 0 = no cap.
+    anthropic_max_inflight: int = 4
+    anthropic_queue_s: float = 10.0
 
     # Which backend "auto" routing tries first.
     primary_backend: str = "self_hosted"
@@ -113,6 +117,8 @@ class Settings:
             anthropic_connect_timeout_s=float(env.get("ANTHROPIC_CONNECT_TIMEOUT_S", "5")),
             anthropic_send_temperature=env.get("ANTHROPIC_SEND_TEMPERATURE", "false").lower() == "true",
             anthropic_thinking=env.get("ANTHROPIC_THINKING", "disabled").strip() or None,
+            anthropic_max_inflight=int(env.get("ANTHROPIC_MAX_INFLIGHT", "4")),
+            anthropic_queue_s=float(env.get("ANTHROPIC_QUEUE_S", "10")),
             primary_backend=primary,
             fallback_enabled=env.get("FALLBACK_ENABLED", "true").lower() == "true",
             max_tokens_limit=int(env.get("MAX_TOKENS_LIMIT", "2048")),

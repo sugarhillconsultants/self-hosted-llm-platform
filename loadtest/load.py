@@ -113,7 +113,15 @@ class Load:
             self.rows.append(row)
             writer.writerow(row)
             fh.flush()
-            await asyncio.sleep(self.args.think)
+            # A 429 with Retry-After says when to come back (quota, or a busy
+            # fallback: incident #17); a well-behaved client waits that long.
+            wait = self.args.think
+            if row.get("status") == 429 and not self.args.ignore_retry_after:
+                try:
+                    wait = max(wait, float(row.get("retry_after") or 0))
+                except ValueError:
+                    pass
+            await asyncio.sleep(wait)
 
     async def run(self, stages):
         await self.login()
@@ -180,6 +188,8 @@ def main(argv=None):
     p.add_argument("--profile", default="60:0,600:4,480:8,900:0")
     p.add_argument("--max-tokens", type=int, default=128)
     p.add_argument("--think", type=float, default=2.0, help="seconds between a worker's requests")
+    p.add_argument("--ignore-retry-after", action="store_true",
+                   help="retry after --think even on a 429 (default: wait Retry-After, as a client should)")
     p.add_argument("--backend", default="auto", choices=["auto", "self_hosted", "anthropic"])
     p.add_argument("--tags", default="", help="comma-separated, e.g. classification:TS")
     p.add_argument("--client", default="", choices=["", "loadtest", *CLIENT_SECRET_VARS],
