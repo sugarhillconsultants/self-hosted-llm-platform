@@ -90,3 +90,24 @@ POLICY_DENIALS = Counter(
     ["client", "status"],
     registry=REGISTRY,
 )
+
+
+CONTENT_MARKING_PINS = Counter(
+    "gateway_content_marking_pins_total",
+    "Requests kept in the cluster because their text carries a classification marking "
+    "above their label (ADR 0017).",
+    ["client", "level"],
+    registry=REGISTRY,
+)
+FALLBACK_SATURATED = Counter(
+    "gateway_fallback_saturated_total",
+    "Requests that waited for a free slot to the fallback API and didn't get one (incident #17).",
+    ["backend"],
+    registry=REGISTRY,
+)
+API_INFLIGHT = Gauge(
+    "gateway_api_inflight",
+    "Requests in flight to a capped API backend (incident #17).",
+    ["backend"],
+    registry=REGISTRY,
+)

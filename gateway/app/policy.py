@@ -62,6 +62,10 @@ class ClientPolicy:
     quota: Quota = Quota()
     # Backends this client may name explicitly with `backend: ...`.
     allowed_backends: frozenset[str] = frozenset(BACKENDS)
+    # Every request must carry a classification tag (ADR 0017): for clients
+    # that handle classified text, a missing label is a mistake to refuse,
+    # not an "unclassified" to send to the API.
+    require_classification: bool = False
 
 
 @dataclass(frozen=True)
@@ -101,6 +105,19 @@ class Policy:
 
     def price(self, backend: str) -> Price:
         return self.prices.get(backend, Price())
+
+    def has_classification_rule(self, level: str) -> bool:
+        """Whether `classification:<level>` is a tag this policy knows. A level
+        it doesn't (e.g. C here) is refused, not treated as unclassified. A
+        policy with no classification rules at all (or no policy file) gives
+        labels no meaning, so any label is accepted, as before."""
+        if not any(t.startswith("classification:") for t in self.tags):
+            return True
+        return f"classification:{level}" in self.tags
+
+    def pins(self, tag: str) -> bool:
+        rule = self.tags.get(tag)
+        return bool(rule and rule.pins)
 
     def resolve(
         self,
@@ -193,7 +210,7 @@ def _quota(raw: dict | None, where: str, base: Quota | None = None) -> Quota:
 
 
 def _client(raw: dict, where: str, base: ClientPolicy | None = None) -> ClientPolicy:
-    unknown = set(raw) - {"route", "cold_start", "quota", "allowed_backends"}
+    unknown = set(raw) - {"route", "cold_start", "quota", "allowed_backends", "require_classification"}
     if unknown:
         raise ConfigError(f"{where}: unknown keys {sorted(unknown)}")
     rule = _rule(raw, where)
@@ -207,7 +224,10 @@ def _client(raw: dict, where: str, base: ClientPolicy | None = None) -> ClientPo
         if bad:
             raise ConfigError(f"{where}: allowed_backends has unknown {sorted(bad)}")
         allowed_set = frozenset(allowed)
-    return ClientPolicy(rule, _quota(raw.get("quota"), where, base.quota if base else None), allowed_set)
+    req = raw.get("require_classification", base.require_classification if base else False)
+    if not isinstance(req, bool):
+        raise ConfigError(f"{where}: require_classification must be true or false")
+    return ClientPolicy(rule, _quota(raw.get("quota"), where, base.quota if base else None), allowed_set, req)
 
 
 def parse_policy(raw: dict) -> Policy:

@@ -10,13 +10,14 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from opentelemetry import trace
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import metrics, tracing
+from .classification import RANK, TagError, canonical_tags, content_marking, hidden_text, label
 from .auth import current_client, issue_token, verify_client
 from .config import Settings
 from .demand import DemandTracker
-from .policy import Policy, PolicyDenied, estimate_tokens, load_policy
+from .policy import Policy, PolicyDenied, Route, estimate_tokens, load_policy
 from .providers.anthropic import AnthropicProvider
 from .providers.base import Message, Usage
 from .providers.openai_compat import OpenAICompatProvider
@@ -41,12 +42,18 @@ class TokenResponse(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    # Unknown fields are refused, not ignored (ADR 0017): Phase 7's red-team
+    # sent `"classification": "TS"` as a body field, and the gateway, ignoring
+    # it, treated the request as unlabelled and sent it to the API.
+    model_config = ConfigDict(extra="forbid")
+
     messages: list[Message] = Field(min_length=1)
     max_tokens: int = Field(256, ge=1)
     temperature: float = Field(0.2, ge=0.0, le=2.0)
     backend: BackendChoice = "auto"
     # Routing hints, e.g. ["classification:TS", "task:summarize"]. Policy maps
-    # them to backends (policy.py); unknown tags are ignored.
+    # them to backends (policy.py). Classification tags are normalized and
+    # checked (classification.py); other unknown tags are ignored.
     tags: list[str] = Field(default_factory=list, max_length=8)
 
 
@@ -89,6 +96,8 @@ def build_router(settings: Settings) -> Router:
         demand=DemandTracker(window_s=settings.demand_window_s),
         cold_start_policy=settings.cold_start_policy,
         wait_s=settings.self_hosted_wait_s,
+        api_max_inflight=settings.anthropic_max_inflight or None,
+        api_queue_s=settings.anthropic_queue_s,
     )
 
 
@@ -161,10 +170,43 @@ def create_app(
         policy: Policy = request.app.state.policy
         router: Router = request.app.state.router
         est_input = estimate_tokens(body.messages)
+
+        def refuse(status: int, detail: str):
+            metrics.POLICY_DENIALS.labels(client, str(status)).inc()
+            span.set_attribute("gateway.denied", status)
+            log.info("request %s client=%s refused: %s", request_id, client, detail)
+            return JSONResponse(status_code=status, content={"id": request_id, "detail": detail})
+
+        # Classification, fail closed (ADR 0017): a label is normalized or
+        # refused, never ignored; clients that handle classified text must
+        # label every request; a marking in the text raises the label.
+        try:
+            tags = canonical_tags(body.tags)
+        except TagError as exc:
+            return refuse(422, str(exc))
+        level = label(tags)
+        if level is not None and not policy.has_classification_rule(level):
+            return refuse(422, f"no policy rule for classification {level}: use U, S or TS")
+        if level is None and policy.client(client).require_classification:
+            return refuse(422, f"client {client!r} must label every request: tags "
+                               f"[\"classification:U\" | \"classification:S\" | \"classification:TS\"]")
+        texts = [m.content for m in body.messages]
+        if hidden_text(texts):
+            return refuse(422, "message text contains invisible Unicode tag characters (U+E0000-U+E007F)")
+        marked = content_marking(texts)
+        raised_by_content = None
+        if (marked and policy.pins(f"classification:{marked}")
+                and RANK[marked] > RANK[level or "U"]):
+            tags.append(f"classification:{marked}")
+            raised_by_content = marked
+            metrics.CONTENT_MARKING_PINS.labels(client, marked).inc()
+            span.set_attribute("gateway.content_marking", marked)
+            log.warning("request %s client=%s labelled %s but its text is marked %s: kept in the cluster",
+                        request_id, client, level or "none", marked)
         try:
             route = policy.resolve(
                 client,
-                tags=body.tags,
+                tags=tags,
                 choice=body.backend,
                 input_tokens=est_input,
                 max_tokens=body.max_tokens,
@@ -177,6 +219,8 @@ def create_app(
             span.set_attribute("gateway.denied", exc.status)
             log.info("request %s client=%s denied by policy: %s", request_id, client, exc)
             return JSONResponse(status_code=exc.status, content={"id": request_id, "detail": str(exc)})
+        if raised_by_content and route.decided_by == f"pin:classification:{raised_by_content}":
+            route = Route(route.order, route.cold_start, f"pin:content-marking:{raised_by_content}")
         # "pin:classification:TS" -> "pin", "tag:task:x" -> "tag": tags are caller-supplied, never labels.
         metrics.ROUTE_DECISIONS.labels(route.decided_by.split(":")[0]).inc()
         span.set_attribute("gateway.route", route.decided_by)
@@ -211,8 +255,10 @@ def create_app(
         except AllBackendsFailed as exc:
             await quotas.settle(reservation, 0)
             log.warning("request %s failed: %s", request_id, exc)
+            retry = exc.retry_after_s
             return JSONResponse(
                 status_code=exc.status,
+                headers={"Retry-After": str(retry)} if retry else None,
                 content={
                     "id": request_id,
                     "detail": "no backend could serve the request",

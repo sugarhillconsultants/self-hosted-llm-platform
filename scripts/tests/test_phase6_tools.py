@@ -93,3 +93,32 @@ def test_trace_tree_from_tempo_json(tmp_path, capsys):
     assert lines[1].startswith("  retrieval  [rag]") and "rag.chunks=1" in lines[1]
     assert lines[2].startswith("  POST /v1/chat  [llm-gateway]")
     assert "3 spans, 2 services" in lines[-1]
+
+
+# --- scripts/cost_report.py (Phase 7) ---------------------------------------
+
+import cost_report  # noqa: E402
+
+
+def test_breakeven_arithmetic():
+    # $0.10/$0.50 per M; 1 GPU at $0.8048/h = $19.3152/day.
+    (row,) = cost_report.breakeven(mixes={"m": (100, 100)}, tokens_per_s={1: 1000.0}, prices=(0.10e-6, 0.50e-6))
+    assert abs(row.api_usd_per_request - 6e-5) < 1e-12
+    assert round(row.breakeven_requests_per_day_gpu) == round(19.3152 / 6e-5)  # 321,920
+    assert row.capacity_requests_per_day == {1: 1000 * 86400 / 100}            # 864,000
+    assert row.verdict.startswith("from 321,920 requests/day (37% of")
+
+
+def test_breakeven_says_never_when_the_gpu_cannot_get_there():
+    (row,) = cost_report.breakeven(mixes={"m": (10, 100)}, tokens_per_s={1: 1.0}, prices=(0.10e-6, 0.50e-6))
+    assert row.verdict.startswith("never")
+
+
+def test_no_capacity_claimed_for_unmeasured_long_prompts():
+    (row,) = cost_report.breakeven(mixes={"rag": (1000, 100)}, tokens_per_s={1: 100.0}, prices=(0.10e-6, 0.50e-6))
+    assert row.capacity_requests_per_day == {} and "not measured" in row.verdict
+
+
+def test_prices_come_from_the_policy_file():
+    p_in, p_out = cost_report.api_prices()
+    assert p_in > 0 and p_out > p_in

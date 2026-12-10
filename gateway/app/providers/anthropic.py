@@ -75,11 +75,16 @@ class AnthropicProvider:
 
         if resp.status_code != 200:
             reason, retryable = classify_http_status(resp.status_code)
+            try:
+                retry_after = max(1, int(float(resp.headers.get("retry-after", ""))))
+            except ValueError:
+                retry_after = None
             raise ProviderError(
                 reason,
                 f"anthropic returned {resp.status_code}: {resp.text[:300]}",
                 retryable=retryable,
                 status=resp.status_code,
+                retry_after_s=retry_after,
             )
 
         try:

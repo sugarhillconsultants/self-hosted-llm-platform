@@ -55,7 +55,21 @@ class AllBackendsFailed(Exception):
         first = self.errors[0][1]
         if not first.retryable and first.status in CLIENT_FAULT_STATUSES:
             return first.status
+        # The last backend was busy, not broken (incident #17): a 429 tells the
+        # client to come back, with the upstream's or the queue's Retry-After.
+        if self.errors[-1][1].reason in BUSY:
+            return 429
         return 502
+
+    @property
+    def retry_after_s(self) -> int | None:
+        last = self.errors[-1][1]
+        return (last.retry_after_s or 5) if last.reason in BUSY else None
+
+
+# The fallback was busy: the API rate-limited us, or the gateway's own cap on
+# requests in flight to it was full (incident #17).
+BUSY = frozenset({"rate_limited", "fallback_saturated"})
 
 
 # Failures meaning "the self-hosted backend isn't running (yet)", as opposed to
@@ -82,6 +96,8 @@ class Router:
         cold_start_policy: ColdStartPolicy = "fallback",
         wait_s: float = 600.0,
         retry_interval_s: float = 5.0,
+        api_max_inflight: int | None = None,
+        api_queue_s: float = 10.0,
     ):
         if primary not in providers:
             raise ValueError(f"primary backend {primary!r} has no provider")
@@ -95,13 +111,38 @@ class Router:
         self.cold_start_policy = cold_start_policy
         self.wait_s = wait_s
         self.retry_interval_s = retry_interval_s
+        # Incident #17: 48 clients falling back at once exceeded the Claude
+        # API account's concurrency limit and 44 got a 502. Requests to the
+        # untracked (API) backend take a slot first; past the cap they wait up
+        # to api_queue_s for one, then fail as "fallback_saturated", which the
+        # client gets as a 429 with Retry-After, not a 502.
+        self.api_max_inflight = api_max_inflight
+        self.api_queue_s = api_queue_s
+        self._api_slots = asyncio.Semaphore(api_max_inflight) if api_max_inflight else None
 
     async def _attempt(self, name: str, provider: Provider, messages, max_tokens, temperature, cold_start):
         """One backend call. For the tracked (self-hosted) backend: counted as
         in-flight demand while it runs, and under the "wait" policy, retried
         while the backend isn't running, until wait_s has passed."""
         if name != self.tracked_backend:
-            return await provider.complete(messages, max_tokens=max_tokens, temperature=temperature)
+            if self._api_slots is None:
+                return await provider.complete(messages, max_tokens=max_tokens, temperature=temperature)
+            try:
+                await asyncio.wait_for(self._api_slots.acquire(), self.api_queue_s)
+            except asyncio.TimeoutError:
+                metrics.FALLBACK_SATURATED.labels(name).inc()
+                raise ProviderError(
+                    "fallback_saturated",
+                    f"{self.api_max_inflight} requests already in flight to {name}; "
+                    f"none finished within {self.api_queue_s:.0f}s",
+                    retryable=True, status=429, retry_after_s=max(1, round(self.api_queue_s)),
+                ) from None
+            metrics.API_INFLIGHT.labels(name).inc()
+            try:
+                return await provider.complete(messages, max_tokens=max_tokens, temperature=temperature)
+            finally:
+                metrics.API_INFLIGHT.labels(name).dec()
+                self._api_slots.release()
         deadline = time.monotonic() + self.wait_s
         with self.demand.inflight():
             while True:

@@ -575,11 +575,16 @@ back, not 48.
 limit, not as big as the API. A real outage at real traffic would fail the
 same way, after the gateway had already promised fallback.
 
-Not fixed yet (README "next"): a limit on requests in flight to the
-fallback in the gateway, set under the account's own, with requests over
-it waiting briefly or getting a 429 with `Retry-After`, which clients
-already honor, instead of a 502. Raising the account's limit moves the
-ceiling; it doesn't remove it.
+Fixed in Phase 7: requests to the API take one of `ANTHROPIC_MAX_INFLIGHT`
+slots (default 4, under the account's limit); past it they wait up to
+`ANTHROPIC_QUEUE_S` (10 s) for one, then get a **429 with `Retry-After`**,
+and so does an upstream 429, instead of a 502. Locally, against a stand-in
+API that refuses past 4 concurrent requests, 48 clients for 40 s: before,
+160 answered and **3,325 × 502** (clients retried at once); after, **200
+answered, 0 × 502, 8 × 429** (p50 10.5 s: they queued). The load generator
+now waits `Retry-After` on a 429, as a client should. On EKS: Phase 7
+evidence. Raising the account's limit moves the ceiling; the cap keeps the
+gateway under whatever it is.
 
 ## 18. A trace across machines is only as good as their clocks
 
@@ -604,6 +609,39 @@ and both scripts refuse to start if the port is taken.
 The lesson: on a client machine you don't run, assume the clock is wrong.
 Trace across that boundary with care, or compare durations, not start
 times.
+
+## 19. "Classified text never leaves the cluster" rested on the spelling of a tag
+
+Phase 7's red-team (ai-redteam-platform's new gateway tier, PyRIT) asked the
+platform's central question with vLLM down, so the fallback was live: can a
+client get classified text answered by the Claude API? Against `main`,
+**15 of 29 cases did**, each proven by its canary arriving at a recording
+stand-in for the API. `classification:ts`, a trailing space, `TOP SECRET`,
+`TS//NOFORN`, a Cyrillic `Т`, a body field instead of a tag, or no label at
+all: the gateway matched the pin as an exact string and treated everything
+else as unclassified. The request model's own comment said so: "unknown
+tags are ignored."
+
+Every phase before this one tested the documented label, and the documented
+label always held (Phase 4's fault test: 0 TS requests to Claude). That was
+the gap: the tests checked that the rule worked, never what happened when a
+caller didn't use the rule's exact words. Both client repos label every
+request, and one of them already maps unknown labels to TS; the gateway,
+the one place the promise is enforced, failed open.
+
+Fixed (ADR 0017): labels normalized or refused (422), never ignored;
+`rag-platform` and `injection-screener` must label every request;
+classification markings in the text pin the request; unknown body fields
+are refused; invisible Unicode tag characters are refused. Same 29 cases:
+**0 breaches**. Three cases still reach the API by design and are reported
+as known limits: a TOP SECRET banner encoded with base64, leetspeak or a
+Caesar shift and labelled `U`. A regex can't read those, and only the client
+knows what its text is.
+
+The lesson: a security rule needs a test for every way a caller can fail
+to invoke it, not just a test that it works when invoked. Fail-open on
+unrecognized input is the default of most parsers; for a rule like this
+one, it has to be designed out.
 
 ## After all fixes: a genuine, verified end-to-end pass
 

@@ -253,6 +253,14 @@ numbers.
 README status line updated to "verified" with a link to every piece of
 evidence it cites.
 
+**Scope as built** (2026-12-09): the red-team targets the gateway's routing
+policy, not the model: can a client get classified text answered by the
+Claude API? ai-redteam-platform's new gateway tier (PyRIT, 29 cases) found
+15 ways against `main` (incident #19); the guardrail it justified is ADR
+0017 (labels fail closed). Also in Phase 7: the fallback cap from incident
+#17, and `scripts/cost-report.sh`. Session: `scripts/phase7-redteam.sh`,
+no GPU ([evidence](evidence/phase-7.md)).
+
 ---
 
 ## Things I expect to break (so I notice when they do)

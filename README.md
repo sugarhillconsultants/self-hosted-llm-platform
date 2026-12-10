@@ -92,6 +92,7 @@ Design decisions are recorded as ADRs in [`docs/decisions/`](docs/decisions/).
 | `k8s/overlays/local/` | kind overlay: base + gateway + local model + NodePort on localhost:8000 |
 | `k8s/observability/` | Phase 6 (ADR 0016): Helm values for kube-prometheus-stack and Tempo (no persistent volumes), PodMonitors for the gateway and vLLM, the `GatewayFallbackRateHigh` alert with promtool unit tests (`check.sh`), and the dashboard as JSON |
 | `gateway/app/` | FastAPI gateway: client-credentials JWT auth, policy routing (classified text pinned to self-hosted), fallback, cold-start policy per client or tag, token quotas (429 + `Retry-After`), cost per request, self-hosted demand for KEDA (`/scaling`), Prometheus metrics (OTel in Phase 6) |
+| `gateway/app/classification.py` | Phase 7 (ADR 0017): classification labels fail closed: normalized or refused (422), never ignored; markings in the text pin the request; invisible Unicode tag characters refused. Found by the red-team: 15 of 29 ways to mislabel TS text reached the API before it |
 | `gateway/app/tracing.py` | OpenTelemetry, off unless an OTLP endpoint is set: a span per backend attempt under the request, continuing a caller's trace; no request text on spans |
 | `gateway/app/providers/` | One adapter per backend behind a common interface: `openai_compat.py` (vLLM or llama.cpp) and `anthropic.py` |
 | `gateway/tests/` | Router, API, provider, demand, cold-start, policy and quota tests with mocked backends; the Redis store also against a real `redis-server` (119 tests) |
@@ -102,7 +103,7 @@ Design decisions are recorded as ADRs in [`docs/decisions/`](docs/decisions/).
 | `prompts/` | The prompts the gate measures: the RAG client's and the injection screener's (verbatim copies), and the platform's assistant prompt; a change here runs the eval gate |
 | `loadtest/` | `load.py` (staged closed-loop load, one CSV row per request), `watch.sh` (10-second recorder of demand, replicas, GPU nodes, CPU), `report.py` (scaling timeline, per-minute user view, CPU vs demand, scale-down stages), `policy_demo.py` and `fault_report.py` (Phase 4) |
 | `local/` | `kind-up.sh`, `kind-down.sh`, `smoke-test.sh`: the Phase 0 request path on a laptop, no GPU, no AWS bill |
-| `scripts/` | `up.sh` / `down.sh` (whole environment), `destroy-demo.sh` (staged destroy: cluster, leaked CNI interfaces, network), `k8s-platform.sh up/down` (Karpenter, device plugin, NodePool; removes GPU nodes before destroy), `vllm-smoke.sh` (Phase 2 gate), `deploy-gateway.sh` (gateway on EKS, `--policy fallback|wait`), `phase3-run.sh` (Phase 3 gate), `phase4-policy.sh` / `phase4-fault.sh` / `phase4-capacity.sh` / `phase4-clients.sh` (Phase 4 gate), `pin-model.sh`, `nat-bytes.sh` (what went through the NAT gateway, from CloudWatch), `mirror_model.py` (used by the mirror workflow), `eval-vllm.sh` (the golden sets on the production 7B in a GPU session), `observability.sh up|grafana|backfill|down` (Phase 6 stack), `eval_history.py` (every accepted baseline as OpenMetrics, for the eval panel), `phase6-load.sh` / `phase6-trace.sh` / `phase6-alert.sh` (Phase 6 gate), `trace_tree.py` (a Tempo trace as a span tree), `whats-running.sh` (anything left billing: instances in any state, every disk and public IP; `--all-regions`) |
+| `scripts/` | `up.sh` / `down.sh` (whole environment), `destroy-demo.sh` (staged destroy: cluster, leaked CNI interfaces, network), `k8s-platform.sh up/down` (Karpenter, device plugin, NodePool; removes GPU nodes before destroy), `vllm-smoke.sh` (Phase 2 gate), `deploy-gateway.sh` (gateway on EKS, `--policy fallback|wait`), `phase3-run.sh` (Phase 3 gate), `phase4-policy.sh` / `phase4-fault.sh` / `phase4-capacity.sh` / `phase4-clients.sh` (Phase 4 gate), `pin-model.sh`, `nat-bytes.sh` (what went through the NAT gateway, from CloudWatch), `mirror_model.py` (used by the mirror workflow), `eval-vllm.sh` (the golden sets on the production 7B in a GPU session), `observability.sh up|grafana|backfill|down` (Phase 6 stack), `eval_history.py` (every accepted baseline as OpenMetrics, for the eval panel), `phase6-load.sh` / `phase6-trace.sh` / `phase6-alert.sh` (Phase 6 gate), `trace_tree.py` (a Tempo trace as a span tree), `phase7-redteam.sh` (the red-team through the gateway and the fallback-cap flood, no GPU), `cost-report.sh` / `cost_report.py` (the break-even, and the bill from Cost Explorer), `whats-running.sh` (anything left billing: instances in any state, every disk and public IP; `--all-regions`) |
 | `.github/workflows/` | `test.yml` (gateway tests + image build; Phase 6 alert tests and dashboard query checks); `terraform.yml` (plan on PR, manual apply/destroy); `mirror.yml` (manual: the vLLM image and pinned weights into ECR and S3, from GitHub's side); `eval-gate.yml` (golden sets on Qwen2.5-1.5B CPU and Claude per PR, score table on the PR, fails on a regression); `deploy.yml` in a later phase |
 | `docs/` | Build plan, architecture, ADRs, incidents, evidence (screenshots, raw outputs) |
 
@@ -318,11 +319,6 @@ make running       # double-check
   chunk the client forgets to tag is routed like unclassified text (ADR
   0013); a client-level pin with an explicit opt-out per request would make
   the safe path the default.
-- **Cap requests in flight to the fallback.** Phase 6: 48 clients falling
-  back at once hit the Claude API's concurrency limit and 44 got a 502
-  (incident #17). A limit in the gateway, under the account's, with a
-  short wait or a 429 + `Retry-After` past it, makes the fallback degrade
-  instead of fail.
 - **Don't screen injections with the 7B alone.** It catches 40% of the
   public set (Phase 6's eval). Layer it, or route screening to a model that
   measures better, and gate it with the eval like any other prompt.
