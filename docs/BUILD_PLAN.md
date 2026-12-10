@@ -261,6 +261,9 @@ Claude API? ai-redteam-platform's new gateway tier (PyRIT, 29 cases) found
 #17, and `scripts/cost-report.sh`. Session: `scripts/phase7-redteam.sh`,
 no GPU ([evidence](evidence/phase-7.md)).
 
+**Status:** gate met 2026-12-10: `envs/demo` state empty, nothing billing,
+README status "verified". All seven phases complete.
+
 ---
 
 ## Things I expect to break (so I notice when they do)

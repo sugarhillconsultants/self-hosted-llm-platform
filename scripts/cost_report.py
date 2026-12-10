@@ -115,9 +115,13 @@ def print_breakeven(rows: list[BreakEven], gpu: str) -> None:
 
 
 def ce(args: list[str]) -> dict:
-    out = subprocess.run(["aws", "ce", "get-cost-and-usage", "--no-cli-pager", "--output", "json", *args],
-                         check=True, capture_output=True, text=True).stdout
-    return json.loads(out)
+    r = subprocess.run(["aws", "ce", "get-cost-and-usage", "--no-cli-pager", "--output", "json", *args],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        # The first real run failed here with AWS's reason swallowed (Phase 7).
+        sys.exit(f"aws ce get-cost-and-usage failed: {r.stderr.strip() or r.stdout.strip()}\n"
+                 "Signed in? (aws sso login) Dates in the past or today?")
+    return json.loads(r.stdout)
 
 
 def bill(start: str, end: str, claude_usd: float | None) -> int:

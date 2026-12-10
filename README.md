@@ -3,20 +3,27 @@
 Self-hosted open-weight LLM serving on AWS EKS (Terraform, vLLM, KEDA scale-to-zero), with an LLM gateway for routing, fallback and cost control, and a CI eval gate that blocks regressions.
 
 <!-- Badges: fill in once each claim is true, not before. -->
-![Status](https://img.shields.io/badge/Status-Phases_0--4_verified-yellow?style=flat-square)
-![Incidents](https://img.shields.io/badge/Incidents-14_documented-orange?style=flat-square)
+![Status](https://img.shields.io/badge/Status-Verified_on_EKS-brightgreen?style=flat-square)
+![Incidents](https://img.shields.io/badge/Incidents-19_documented-orange?style=flat-square)
 ![EKS](https://img.shields.io/badge/AWS-EKS-FF9900?style=flat-square&logo=amazonaws&logoColor=white)
 ![Terraform](https://img.shields.io/badge/Terraform-IaC-7B42BC?style=flat-square&logo=terraform&logoColor=white)
 ![vLLM](https://img.shields.io/badge/vLLM-self--hosted-blue?style=flat-square)
 ![KEDA](https://img.shields.io/badge/KEDA-queue--depth_autoscaling-326CE5?style=flat-square)
 
-**Status: `<NOT YET VERIFIED>`** — update this line only when every job in
-`.github/workflows/` has actually run and passed against real infrastructure.
-Target wording once true: *"fully verified end-to-end: Terraform-provisioned
-EKS, a self-hosted open-weight LLM on a GPU node that scales to zero, a gateway
-routing between it and the Claude API with live fallback, and a CI eval gate
-that has actually blocked a regressing change."* Full account of what broke
-along the way: [`docs/incidents.md`](docs/incidents.md).
+**Status: fully verified end-to-end** (2026-12-10): Terraform-provisioned
+EKS ([Phase 1](docs/evidence/phase-1.md)), a self-hosted open-weight LLM on a
+GPU node that scales to zero ([Phases 2–3](docs/evidence/phase-2.md),
+[3](docs/evidence/phase-3.md)), a gateway routing between it and the Claude
+API with live fallback and classification pins ([Phase 4](docs/evidence/phase-4.md)),
+a CI eval gate that has actually blocked a regressing change
+([Phase 5](docs/evidence/phase-5.md), PR #11), observability with an alert
+that fired on real faults ([Phase 6](docs/evidence/phase-6.md)), and a
+red-team of the gateway, the fix it justified, the break-even and the final
+teardown ([Phase 7](docs/evidence/phase-7.md)). Every job in
+`.github/workflows/` has run against real infrastructure. The environment
+is destroyed: `terraform state list` for `envs/demo` is empty, and nothing
+is left billing. Full account of what broke along the way, 19 incidents:
+[`docs/incidents.md`](docs/incidents.md).
 
 This project closes the four honest gaps in the rest of this portfolio:
 Kubernetes and Terraform were in my stack badges but in no deployed project;
@@ -212,6 +219,19 @@ Unplanned: replica scaled to 0 by a script → the alert caught it; 44 of 48 sim
 Qwen2.5-7B as injection screener        → catches 40% of attacks (80 public examples), 2.5% false alarms
 ```
 
+Phase 7, red-team and teardown (us-east-1, 2026-12-10, no GPU). Full output:
+[`docs/evidence/phase-7.md`](docs/evidence/phase-7.md).
+
+```
+Red-team, gateway routing (PyRIT, 29 cases) → main: 15 ways to get TS-marked text answered by the Claude API
+                                              (misspelled, look-alike or missing labels); after ADR 0017: 0
+Same 29 cases on EKS, real Claude API      → 0 breaches; API calls by the gateway's counters: 4 = the report's 4
+48 clients all falling back for 3 min      → 949 answered, 0 errors (Phase 6, no cap: 44 x 502)
+Break-even, one always-on L4 vs Haiku      → 284,047 chat requests/day (39% of its measured peak)
+AWS spend for the whole build              → $33.74 (two-thirds of it incident #14's NAT traffic)
+terraform state list (envs/demo)           → 0
+```
+
 ### Self-hosted vs API: the actual numbers
 
 | Metric | Self-hosted (vLLM 0.34, Qwen2.5-7B-Instruct bf16, `g6.xlarge` / L4) | Claude API (Claude Haiku 5.5) |
@@ -229,24 +249,40 @@ isn't in these numbers at all (ADR 0006). Its other reason, keeping
 classified text in the cluster, holds at any load (ADR 0013).
 
 Methodology and raw outputs: [`docs/evidence/`](docs/evidence/). The
-break-even point (requests/day at which self-hosting becomes cheaper) is
-computed in `scripts/cost-report.sh`, not estimated.
+break-even, from `scripts/cost-report.sh` (measured throughput, the
+policy's prices; not estimated): one always-on L4 costs less than Claude
+Haiku from **284,047 chat requests a day**, 39% of its measured peak, or
+393,459 if the cluster exists only for it. For RAG-sized prompts the API
+price per request is higher, so the break-even is lower (128,768/day), but
+whether one GPU can serve that many long prompts wasn't measured. On cost
+alone, then, a single GPU wins only when it's kept busy; the reason to
+self-host at any load is keeping classified text in the cluster.
 
 ### What this actually cost to build
 
+Cost Explorer, 2026-11-19 to 2026-12-10, this project's services only
+(`scripts/cost-report.sh`; [Phase 7 evidence](docs/evidence/phase-7.md)):
+
 | Item | Amount |
 |---|---|
-| GPU node hours | |
-| EKS control plane hours | |
-| NAT / load balancer / data transfer | |
-| Claude API (fallback + LLM-as-judge) | |
-| **Total** | |
+| GPU node hours: 7.4 h (g5.xlarge 2.6, g6.xlarge 2.6, g6.2xlarge 2.1, g5.2xlarge 0.1) | $6.70 |
+| System nodes: t3.medium 21.8 h, t3.large 4.0 h | $1.24 |
+| EKS control plane (~14 cluster-hours) | $1.41 |
+| NAT, data transfer and EBS ("EC2 - Other"); $14.38 of it on one day, before incident #14's fix | $23.88 |
+| ECR, S3, VPC (public IPv4) | $0.36 |
+| Cost Explorer queries | $0.16 |
+| **AWS total** | **$33.74** |
+| Claude API: fallback, evals, red-team (December; November's not captured) | $0.22 |
+
+Two-thirds of the AWS bill was one mistake: weights downloaded through the
+NAT on every cold start, and crossing zones. After the fix (ADR 0015) a full
+GPU session's networking cost about $0.20.
 
 ## Honestly, what it took to get here
 
 <!-- One bullet per incident once they exist, linking to docs/incidents.md.
      Group them by category the way the throughline section does. -->
-Ten incidents so far, documented in full in [`docs/incidents.md`](docs/incidents.md):
+Nineteen incidents, documented in full in [`docs/incidents.md`](docs/incidents.md):
 
 - Request models defined inside the FastAPI app factory were silently read
   as missing query parameters, because of postponed annotations. Caught by
@@ -288,6 +324,31 @@ Ten incidents so far, documented in full in [`docs/incidents.md`](docs/incidents
   every launch hit empty capacity, Spot and On-Demand, with only one GPU
   family in two zones. The Claude fallback answered all 1,586 requests for
   those 18 minutes. Now four zones and two GPU families.
+- The cost check said "nothing billable" for a year over another project's
+  stopped instance and its attached disk: it looked for running instances
+  and unattached volumes. It now lists every instance in any state, every
+  disk and every public IP.
+- A missing Claude key reached clients as their own 401: the gateway passed
+  a backend's auth failure through as if the client's token were bad. Only
+  statuses that describe the request pass through now.
+- Four ways the Phase 4 scripts failed on their first real run (macOS bash
+  3.2, the API server unable to reach pods on port 8000, a log tail, a
+  Mac clock running fast), none of which changed a result.
+- The NAT gateway cost four times the GPU: every cold start downloaded 15 GB
+  of weights through it, across zones. Weights now come from S3 through a
+  free gateway endpoint, images from ECR: $14.38 a day became $0.11.
+- Claude Haiku 5.5 thinks by default, and thinking counts against
+  `max_tokens`: 77 of 180 fallback answers came back empty. Fixed in the
+  gateway, where clients would have hit it too.
+- Handing vLLM back to KEDA with no demand scaled it to zero at once,
+  under 48 clients. The new alert caught it.
+- 48 clients falling back at once hit the Claude API's concurrency limit:
+  44 × 502. Now a capped queue: 949 answered, 0 errors.
+- A trace across the Mac and the cluster said 58 s for a 550 ms request: the
+  Mac's clock was a minute fast.
+- The platform's central promise, "classified text never reaches the API",
+  held for the documented label and failed for 15 other spellings of it,
+  found by red-teaming the gateway. Labels now fail closed (ADR 0017).
 
 ## Running it
 

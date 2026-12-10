@@ -57,6 +57,7 @@ class Settings:
     anthropic_thinking: str | None = "disabled"
     # Incident #17: a cap on requests in flight to the API, under the account's
     # own concurrency limit; past it, wait anthropic_queue_s, then 429. 0 = no cap.
+    # Per gateway pod: the total is replicas x this (2 x 4 = 8 on EKS).
     anthropic_max_inflight: int = 4
     anthropic_queue_s: float = 10.0
 
