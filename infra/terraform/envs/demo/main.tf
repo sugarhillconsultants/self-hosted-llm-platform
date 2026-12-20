@@ -129,6 +129,10 @@ module "eks" {
   addons = {
     vpc-cni = {
       before_compute = true
+      # Enforce Kubernetes NetworkPolicies (the CNI's network policy agent). Off by default;
+      # without it a NetworkPolicy is declared but does nothing. Needed by k8s/redis and by
+      # secure-agentic-workflows' lab, which isolates its FHIR store this way (its ADR 0021).
+      configuration_values = jsonencode({ enableNetworkPolicy = "true" })
     }
     eks-pod-identity-agent = {
       before_compute = true
